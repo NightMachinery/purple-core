@@ -13,6 +13,7 @@ option) any later version.
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <unordered_map>
 
 // Return parse errors instead of throwing, so a hand-edited file with a typo
 // degrades to "keep the last good settings and show a banner" rather than to an
@@ -40,14 +41,125 @@ constexpr auto kMaxSpreadDepth = 8;
 	return QString::fromUtf8(value.data(), int(value.size()));
 }
 
-struct SettingsRootReader {
-	const toml::table &table;
-	std::vector<QString> &readRoots;
+constexpr SettingDescriptor kSettingDescriptors[] = {
+#define PURPLE_SETTING(id, key, paths, codec, fallback, help, constraints) \
+	{ SettingId::id, key, paths, SettingCodec::codec, fallback, help, constraints },
+#include "purple/purple_setting_keys.inc"
+#undef PURPLE_SETTING
+};
 
-	[[nodiscard]] const toml::node *get(std::string_view name) const {
-		readRoots.push_back(Text(name));
-		return table.get(name);
+[[nodiscard]] constexpr std::string_view KeyName(SettingId id) {
+	return kSettingDescriptors[size_t(id)].key;
+}
+
+[[nodiscard]] bool MatchesPattern(
+		std::string_view pattern,
+		const SettingAddress &address) {
+	for (const auto &part : address) {
+		if (pattern.empty()) return false;
+		const auto dot = pattern.find('.');
+		const auto token = pattern.substr(0, dot);
+		const auto key = std::get_if<QString>(&part);
+		if (key ? (token == "[]" || (token != "*" && *key != Text(token)))
+			: token != "[]") {
+			return false;
+		}
+		pattern = (dot == pattern.npos) ? std::string_view() : pattern.substr(dot + 1);
 	}
+	return pattern.empty();
+}
+
+[[nodiscard]] bool Matches(
+		const SettingDescriptor &descriptor,
+		const SettingAddress &address) {
+	auto rest = descriptor.patterns;
+	while (!rest.empty()) {
+		const auto separator = rest.find('|');
+		if (MatchesPattern(rest.substr(0, separator), address)) return true;
+		if (separator == rest.npos) break;
+		rest.remove_prefix(separator + 1);
+	}
+	return false;
+}
+
+class SettingsReader {
+public:
+	SettingsReader(
+		const toml::table &table,
+		std::vector<QString> &readRoots,
+		std::vector<SettingRead> *reads)
+	: _table(table)
+	, _readRoots(readRoots)
+	, _reads(reads) {
+		if (_reads) index(_table, {});
+	}
+
+	[[nodiscard]] const toml::node *get(SettingId id) const {
+		_readRoots.push_back(Text(KeyName(id)));
+		return get(_table, id);
+	}
+
+	[[nodiscard]] const toml::node *get(
+			const toml::table &table,
+			SettingId id) const {
+		const auto node = table.get(KeyName(id));
+		if (_reads) record(table, Text(KeyName(id)), id, node);
+		return node;
+	}
+
+	[[nodiscard]] const toml::table &entries(
+			const toml::table &table,
+			SettingId id) const {
+		if (_reads) {
+			for (const auto &[key, node] : table) {
+				record(table, Text(key.str()), id, &node);
+			}
+		}
+		return table;
+	}
+
+private:
+	void index(const toml::node &node, const SettingAddress &address) {
+		if (const auto table = node.as_table()) {
+			_addresses.emplace(table, address);
+			for (const auto &[key, child] : *table) {
+				auto next = address;
+				next.emplace_back(Text(key.str()));
+				index(child, next);
+			}
+		} else if (const auto array = node.as_array()) {
+			for (size_t i = 0; i != array->size(); ++i) {
+				auto next = address;
+				next.emplace_back(i);
+				index(*array->get(i), next);
+			}
+		}
+	}
+
+	void record(
+			const toml::table &table,
+			QString key,
+			SettingId id,
+			const toml::node *node) const {
+		auto address = _addresses.at(&table);
+		address.push_back(std::move(key));
+		if (!Matches(DescribeSetting(id), address)) {
+			qFatal("Settings reader used descriptor %d at the wrong TOML path", int(id));
+		}
+		auto read = SettingRead{ id, std::move(address), node != nullptr, {}, 0, 0 };
+		if (node) {
+			const auto &source = node->source();
+			read.sourcePath = source.path ? Text(*source.path) : QString();
+			read.line = int(source.begin.line);
+			read.column = int(source.begin.column);
+		}
+		_reads->push_back(std::move(read));
+	}
+
+	const toml::table &_table;
+	std::vector<QString> &_readRoots;
+	std::vector<SettingRead> *_reads;
+	std::unordered_map<const toml::table*, SettingAddress> _addresses;
 };
 
 [[nodiscard]] QString At(const toml::node &node) {
@@ -58,11 +170,13 @@ struct SettingsRootReader {
 // both the preset list in the UI and every warning should follow the file
 // rather than the alphabet.
 [[nodiscard]] auto TablesInFileOrder(
+		const SettingsReader &root,
 		const toml::table &parent,
+		SettingId entry,
 		const QString &context,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<std::pair<QString, const toml::table*>>();
-	for (auto &&[key, value] : parent) {
+	for (auto &&[key, value] : root.entries(parent, entry)) {
 		const auto name = Text(key.str());
 		if (const auto table = value.as_table()) {
 			result.emplace_back(name, table);
@@ -80,11 +194,12 @@ struct SettingsRootReader {
 }
 
 [[nodiscard]] std::optional<bool> ReadBool(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto node = table.get(key);
+	const auto node = root.get(table, key);
 	if (!node) {
 		return std::nullopt;
 	} else if (const auto value = node->as_boolean()) {
@@ -98,31 +213,33 @@ struct SettingsRootReader {
 		return value->get();
 	}
 	warnings.push_back(u"%1: '%2' should be true or false (%3), ignoring it."_q
-		.arg(context, Text(key), At(*node)));
+		.arg(context, Text(KeyName(key)), At(*node)));
 	return std::nullopt;
 }
 
 [[nodiscard]] std::optional<QString> ReadString(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto node = table.get(key);
+	const auto node = root.get(table, key);
 	if (!node) {
 		return std::nullopt;
 	} else if (const auto value = node->value<std::string_view>()) {
 		return Text(*value);
 	}
 	warnings.push_back(u"%1: '%2' should be a string (%3), ignoring it."_q
-		.arg(context, Text(key), At(*node)));
+		.arg(context, Text(KeyName(key)), At(*node)));
 	return std::nullopt;
 }
 
 [[nodiscard]] std::optional<ShowMode> ReadShowMode(
+		const SettingsReader &root,
 		const toml::table &table,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto node = table.get("show_mode");
+	const auto node = root.get(table, SettingId::ShowMode);
 	if (!node) {
 		return std::nullopt;
 	}
@@ -138,10 +255,11 @@ struct SettingsRootReader {
 }
 
 [[nodiscard]] std::optional<StoryMode> ReadStoryMode(
+		const SettingsReader &root,
 		const toml::table &table,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto node = table.get("stories");
+	const auto node = root.get(table, SettingId::EntryStories);
 	if (!node) {
 		return std::nullopt;
 	}
@@ -159,11 +277,12 @@ struct SettingsRootReader {
 }
 
 [[nodiscard]] std::optional<FolderInclude> ReadFolderInclude(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto node = table.get(key);
+	const auto node = root.get(table, key);
 	if (!node) {
 		return std::nullopt;
 	}
@@ -172,7 +291,7 @@ struct SettingsRootReader {
 	if (!value) {
 		warnings.push_back(
 			u"%1: '%2' should be one of none, pinned, all (%3), "
-			"ignoring it."_q.arg(context, Text(key), At(*node)));
+			"ignoring it."_q.arg(context, Text(KeyName(key)), At(*node)));
 	}
 	return value;
 }
@@ -181,14 +300,15 @@ struct SettingsRootReader {
 // config model was rebuilt and the old spellings are gone; silence would let a
 // preset that is doing nothing look exactly like a preset that is working.
 void WarnRetired(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		const QString &instead,
 		std::vector<QString> &warnings) {
-	if (const auto node = table.get(key)) {
+	if (const auto node = root.get(table, key)) {
 		warnings.push_back(u"%1: '%2' is no longer a setting (%3); %4."_q
-			.arg(context, Text(key), At(*node), instead));
+			.arg(context, Text(KeyName(key)), At(*node), instead));
 	}
 }
 
@@ -226,10 +346,10 @@ void WarnRetired(
 }
 
 [[nodiscard]] Notifications ReadNotifications(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Notifications();
-	const auto node = root.get("notifications");
+	const auto node = root.get(SettingId::Notifications);
 	if (!node) {
 		return result;
 	}
@@ -239,7 +359,7 @@ void WarnRetired(
 			.arg(At(*node)));
 		return result;
 	}
-	const auto preview = table->get("preview_always");
+	const auto preview = root.get(*table, SettingId::PreviewAlways);
 	if (!preview) {
 		return result;
 	}
@@ -299,11 +419,12 @@ void WarnRetired(
 }
 
 [[nodiscard]] std::vector<ChatKind> ReadKinds(
+		const SettingsReader &root,
 		const toml::table &table,
 		const QString &context,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<ChatKind>();
-	const auto node = table.get("kinds");
+	const auto node = root.get(table, SettingId::Kinds);
 	if (!node) {
 		return result;
 	}
@@ -332,10 +453,10 @@ void WarnRetired(
 }
 
 [[nodiscard]] std::vector<List> ReadLists(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<List>();
-	const auto node = root.get("lists");
+	const auto node = root.get(SettingId::Lists);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -343,7 +464,9 @@ void WarnRetired(
 		return result;
 	}
 	const auto &entries = TablesInFileOrder(
+		root,
 		*node->as_table(),
+		SettingId::ListObject,
 		u"lists"_q,
 		warnings);
 	for (const auto &[name, table] : entries) {
@@ -356,10 +479,10 @@ void WarnRetired(
 		}
 		auto list = List();
 		list.name = name;
-		list.title = ReadString(*table, "title", context, warnings)
+		list.title = ReadString(root, *table, SettingId::Title, context, warnings)
 			.value_or(name);
-		list.kinds = ReadKinds(*table, context, warnings);
-		if (const auto members = table->get("members")) {
+		list.kinds = ReadKinds(root, *table, context, warnings);
+		if (const auto members = root.get(*table, SettingId::Members)) {
 			if (const auto array = members->as_array()) {
 				list.members = ReadIds(
 					*array,
@@ -372,20 +495,23 @@ void WarnRetired(
 			}
 		}
 		WarnRetired(
+			root,
 			*table,
-			"show",
+			SettingId::RetiredShow,
 			context,
 			u"a preset decides that, per entry in its 'list_order'"_q,
 			warnings);
 		WarnRetired(
+			root,
 			*table,
-			"notify",
+			SettingId::RetiredNotify,
 			context,
 			u"a preset decides that, per entry in its 'list_order'"_q,
 			warnings);
 		WarnRetired(
+			root,
 			*table,
-			"locked",
+			SettingId::RetiredLocked,
 			context,
 			u"a preset can only reach a list it names"_q,
 			warnings);
@@ -400,9 +526,10 @@ void WarnRetired(
 using SetTables = std::vector<std::pair<QString, const toml::array*>>;
 
 [[nodiscard]] SetTables ReadSets(
-		const SettingsRootReader &root,
-		std::string_view section,
-		std::string_view key,
+		const SettingsReader &root,
+		SettingId section,
+		SettingId entry,
+		SettingId key,
 		std::vector<QString> &warnings) {
 	auto result = SetTables();
 	const auto node = root.get(section);
@@ -410,28 +537,30 @@ using SetTables = std::vector<std::pair<QString, const toml::array*>>;
 		return result;
 	} else if (!node->as_table()) {
 		warnings.push_back(u"'%1' should be a table (%2)."_q
-			.arg(Text(section), At(*node)));
+			.arg(Text(KeyName(section)), At(*node)));
 		return result;
 	}
-	const auto context = Text(section);
+	const auto context = Text(KeyName(section));
 	for (const auto &[name, table] : TablesInFileOrder(
+			root,
 			*node->as_table(),
+			entry,
 			context,
 			warnings)) {
 		const auto inner = u"%1 '%2'"_q.arg(context, name);
-		const auto entries = table->get(key);
+		const auto entries = root.get(*table, key);
 		if (SpreadReference(AllFoldersName()) == name) {
 			warnings.push_back(
 				u"%1: '%2' is the built-in \"every folder\" set and cannot be "
 				"redefined, ignoring it."_q.arg(inner, AllFoldersName()));
 		} else if (!entries) {
 			warnings.push_back(u"%1: needs a '%2' array, ignoring it."_q
-				.arg(inner, Text(key)));
+				.arg(inner, Text(KeyName(key))));
 		} else if (const auto array = entries->as_array()) {
 			result.emplace_back(name, array);
 		} else {
 			warnings.push_back(u"%1: '%2' should be an array (%3)."_q
-				.arg(inner, Text(key), At(*entries)));
+				.arg(inner, Text(KeyName(key)), At(*entries)));
 		}
 	}
 	return result;
@@ -454,10 +583,12 @@ using SetTables = std::vector<std::pair<QString, const toml::array*>>;
 class Expander final {
 public:
 	Expander(
+		const SettingsReader &root,
 		SetTables listSets,
 		SetTables folderSets,
 		std::vector<QString> &warnings)
-	: _listSets(std::move(listSets))
+	: _root(root)
+	, _listSets(std::move(listSets))
 	, _folderSets(std::move(folderSets))
 	, _warnings(warnings) {
 	}
@@ -503,6 +634,7 @@ private:
 		QStringList &visited,
 		std::vector<PresetFolder> &out);
 
+	const SettingsReader &_root;
 	SetTables _listSets;
 	SetTables _folderSets;
 	std::vector<QString> &_warnings;
@@ -555,7 +687,7 @@ void Expander::expandLists(
 		std::vector<ListEntry> &out) {
 	for (auto &&element : array) {
 		if (const auto table = element.as_table()) {
-			const auto name = ReadString(*table, "list", context, _warnings);
+			const auto name = ReadString(_root, *table, SettingId::EntryList, context, _warnings);
 			if (!name || name->isEmpty()) {
 				_warnings.push_back(
 					u"%1: an entry needs 'list' (%2), ignoring it."_q
@@ -583,20 +715,22 @@ void Expander::expandLists(
 			}
 			auto entry = ListEntry();
 			entry.list = *name;
-			entry.show = ReadShowMode(*table, inner, _warnings);
-			entry.notify = ReadBool(*table, "notify_p", inner, _warnings);
-			entry.stories = ReadStoryMode(*table, inner, _warnings);
+			entry.show = ReadShowMode(_root, *table, inner, _warnings);
+			entry.notify = ReadBool(_root, *table, SettingId::EntryNotify, inner, _warnings);
+			entry.stories = ReadStoryMode(_root, *table, inner, _warnings);
 			WarnRetired(
+				_root,
 				*table,
-				"show_p",
+				SettingId::EntryRetiredShow,
 				inner,
 				u"it is no longer a yes-or-no: write show_mode = \"always\" "
 				"or \"never\", or leave it out for the default that suits "
 				"the chat"_q,
 				_warnings);
 			WarnRetired(
+				_root,
 				*table,
-				"groups_require_mention_p",
+				SettingId::EntryRetiredMention,
 				inner,
 				u"write show_mode = \"mention\" instead - and note that it "
 				"is what a group already defaults to"_q,
@@ -638,7 +772,7 @@ void Expander::expandFolders(
 	};
 	for (auto &&element : array) {
 		if (const auto table = element.as_table()) {
-			const auto name = ReadString(*table, "name", context, _warnings);
+			const auto name = ReadString(_root, *table, SettingId::FolderName, context, _warnings);
 			if (!name || name->isEmpty()) {
 				_warnings.push_back(
 					u"%1: a folder needs 'name' (%2), ignoring it."_q
@@ -648,34 +782,38 @@ void Expander::expandFolders(
 			const auto inner = u"%1 folder '%2'"_q.arg(context, *name);
 			auto folder = PresetFolder();
 			folder.name = *name;
-			folder.enabled = ReadBool(*table, "enabled_p", inner, _warnings);
-			folder.show = ReadBool(*table, "show_p", inner, _warnings);
-			folder.notify = ReadBool(*table, "notify_p", inner, _warnings);
-			folder.badge = ReadBool(*table, "badge_p", inner, _warnings);
-			folder.showMode = ReadShowMode(*table, inner, _warnings);
+			folder.enabled = ReadBool(_root, *table, SettingId::FolderEnabled, inner, _warnings);
+			folder.show = ReadBool(_root, *table, SettingId::FolderShow, inner, _warnings);
+			folder.notify = ReadBool(_root, *table, SettingId::FolderNotify, inner, _warnings);
+			folder.badge = ReadBool(_root, *table, SettingId::FolderBadge, inner, _warnings);
+			folder.showMode = ReadShowMode(_root, *table, inner, _warnings);
 			folder.include = ReadFolderInclude(
+				_root,
 				*table,
-				"include_in_main_view",
+				SettingId::FolderInclude,
 				inner,
 				_warnings);
-			folder.stories = ReadStoryMode(*table, inner, _warnings);
+			folder.stories = ReadStoryMode(_root, *table, inner, _warnings);
 			WarnRetired(
+				_root,
 				*table,
-				"filtered",
+				SettingId::RetiredFiltered,
 				inner,
 				u"use include_in_main_view = \"all\", which says the same "
 				"thing the right way round"_q,
 				_warnings);
 			WarnRetired(
+				_root,
 				*table,
-				"include_in_main_view_p",
+				SettingId::RetiredInclude,
 				inner,
 				u"it is no longer a yes-or-no: write "
 				"include_in_main_view = \"all\" or \"pinned\""_q,
 				_warnings);
 			WarnRetired(
+				_root,
 				*table,
-				"pinned_only_p",
+				SettingId::RetiredPinnedOnly,
 				inner,
 				u"write include_in_main_view = \"pinned\" instead"_q,
 				_warnings);
@@ -702,12 +840,13 @@ void Expander::expandFolders(
 }
 
 [[nodiscard]] std::vector<PresetView> ReadViews(
+		const SettingsReader &root,
 		const toml::table &table,
 		Expander &expander,
 		const QString &context,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<PresetView>();
-	const auto node = table.get("views");
+	const auto node = root.get(table, SettingId::Views);
 	if (!node) {
 		return result;
 	}
@@ -725,7 +864,7 @@ void Expander::expandFolders(
 					.arg(context, At(element)));
 			continue;
 		}
-		const auto name = ReadString(*fields, "name", context, warnings);
+		const auto name = ReadString(root, *fields, SettingId::ViewName, context, warnings);
 		if (!name || name->isEmpty()) {
 			warnings.push_back(u"%1: a view needs 'name' (%2), ignoring it."_q
 				.arg(context, At(element)));
@@ -744,7 +883,7 @@ void Expander::expandFolders(
 		}
 		auto view = PresetView();
 		view.name = *name;
-		if (const auto pinned = fields->get("pinned")) {
+		if (const auto pinned = root.get(*fields, SettingId::ViewPins)) {
 			if (const auto ids = pinned->as_array()) {
 				view.pinned = ReadIds(*ids, inner, u"'pinned'"_q, warnings);
 			} else {
@@ -752,7 +891,7 @@ void Expander::expandFolders(
 					.arg(inner, At(*pinned)));
 			}
 		}
-		if (const auto order = fields->get("list_order")) {
+		if (const auto order = root.get(*fields, SettingId::ViewListOrder)) {
 			if (const auto ids = order->as_array()) {
 				// Before expanding, so this only ever sees what the view
 				// itself wrote. A view picks which chats appear on one tab.
@@ -767,17 +906,17 @@ void Expander::expandFolders(
 				// idiom unusable without saying anything to act on.
 				for (auto &&element : *ids) {
 					const auto entry = element.as_table();
-					if (!entry || !entry->get("notify_p")) {
+					if (!entry || !root.get(*entry, SettingId::EntryNotify)) {
 						continue;
 					}
-					const auto named = entry->get_as<std::string>("list");
+					const auto named = root.get(*entry, SettingId::EntryList);
 					warnings.push_back(
 						u"%1: 'notify_p' means nothing inside a view - a "
 						"chat has one mute state however many tabs show "
 						"it - ignoring it on '%2'."_q.arg(
 							inner,
-							named
-								? QString::fromStdString(named->get())
+							named && named->as_string()
+								? Text(named->as_string()->get())
 								: u"?"_q));
 				}
 				view.listOrder = expander.listOrder(*ids, inner);
@@ -816,12 +955,12 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] std::vector<Preset> ReadPresets(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		const std::vector<List> &lists,
 		Expander &expander,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<Preset>();
-	const auto node = root.get("presets");
+	const auto node = root.get(SettingId::Presets);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -830,7 +969,9 @@ void WarnUnknownLists(
 		return result;
 	}
 	const auto entries = TablesInFileOrder(
+		root,
 		*node->as_table(),
+		SettingId::PresetObject,
 		u"presets"_q,
 		warnings);
 
@@ -845,33 +986,38 @@ void WarnUnknownLists(
 		auto preset = Preset();
 		preset.name = name;
 		preset.viewName = ReadString(
+			root,
 			*table,
-			"default_view_name",
+			SettingId::DefaultViewName,
 			context,
 			warnings
 		).value_or(QString()).trimmed();
 		preset.hideEverywhere = ReadBool(
+			root,
 			*table,
-			"hide_everywhere_p",
+			SettingId::HideEverywhere,
 			context,
 			warnings);
 		preset.hideArchive = ReadBool(
+			root,
 			*table,
-			"hide_archive_p",
+			SettingId::HideArchive,
 			context,
 			warnings);
 		preset.hideAddStory = ReadBool(
+			root,
 			*table,
-			"hide_add_story_p",
+			SettingId::HideAddStory,
 			context,
 			warnings);
 		preset.hotkey = ReadString(
+			root,
 			*table,
-			"hotkey",
+			SettingId::PresetHotkey,
 			context,
 			warnings
 		).value_or(QString()).trimmed();
-		if (const auto node = table->get("stories")) {
+		if (const auto node = root.get(*table, SettingId::PresetStories)) {
 			const auto text = node->value<std::string_view>();
 			preset.stories = text
 				? ParseStoryPolicy(Text(*text))
@@ -884,7 +1030,7 @@ void WarnUnknownLists(
 			}
 		}
 
-		if (const auto pinned = table->get("pinned")) {
+		if (const auto pinned = root.get(*table, SettingId::PresetPins)) {
 			if (const auto array = pinned->as_array()) {
 				preset.pinned = ReadIds(
 					*array,
@@ -898,7 +1044,7 @@ void WarnUnknownLists(
 			}
 		}
 
-		if (const auto order = table->get("list_order")) {
+		if (const auto order = root.get(*table, SettingId::PresetListOrder)) {
 			if (const auto array = order->as_array()) {
 				preset.listOrder = expander.listOrder(*array, context);
 			} else {
@@ -908,7 +1054,7 @@ void WarnUnknownLists(
 		}
 		WarnUnknownLists(preset.listOrder, lists, context, warnings);
 
-		if (const auto folders = table->get("folders")) {
+		if (const auto folders = root.get(*table, SettingId::PresetFolders)) {
 			if (const auto array = folders->as_array()) {
 				preset.folders = expander.folders(*array, context);
 			} else {
@@ -916,7 +1062,7 @@ void WarnUnknownLists(
 					.arg(context, At(*folders)));
 			}
 		}
-		preset.views = ReadViews(*table, expander, context, warnings);
+		preset.views = ReadViews(root, *table, expander, context, warnings);
 		for (const auto &view : preset.views) {
 			WarnUnknownLists(
 				view.listOrder,
@@ -937,26 +1083,30 @@ void WarnUnknownLists(
 		}
 
 		WarnRetired(
+			root,
 			*table,
-			"inherit",
+			SettingId::RetiredInherit,
 			context,
 			u"write what the preset does, or spread a \"*set\" into it"_q,
 			warnings);
 		WarnRetired(
+			root,
 			*table,
-			"overrides",
+			SettingId::RetiredOverrides,
 			context,
 			u"put the flags on the 'list_order' entry itself"_q,
 			warnings);
 		WarnRetired(
+			root,
 			*table,
-			"groups_require_mention",
+			SettingId::RetiredMention,
 			context,
 			u"set 'groups_require_mention_p' on the entries it applies to"_q,
 			warnings);
 		WarnRetired(
+			root,
 			*table,
-			"hide_everywhere",
+			SettingId::RetiredHideEverywhere,
 			context,
 			u"it is spelled 'hide_everywhere_p' now"_q,
 			warnings);
@@ -975,6 +1125,7 @@ void WarnUnknownLists(
 // names a rule the way its warnings will: "schedule rule 2" for the flat array,
 // "schedule ruleset 'phone' rule 2" for one inside a ruleset.
 [[nodiscard]] std::vector<ScheduleRule> ReadScheduleRules(
+		const SettingsReader &root,
 		const toml::array &array,
 		const std::vector<Preset> &presets,
 		const std::function<QString(int)> &context,
@@ -998,11 +1149,11 @@ void WarnUnknownLists(
 		// ruleset, because that is what the splice ops address by.
 		rule.sourceIndex = index - 1;
 		rule.sourceLine = int(fields->source().begin.line);
-		rule.enabled = ReadBool(*fields, "enabled_p", where, warnings)
+		rule.enabled = ReadBool(root, *fields, SettingId::RuleEnabled, where, warnings)
 			.value_or(true);
-		const auto from = ReadString(*fields, "from", where, warnings);
-		const auto till = ReadString(*fields, "to", where, warnings);
-		const auto preset = ReadString(*fields, "preset", where, warnings);
+		const auto from = ReadString(root, *fields, SettingId::RuleFrom, where, warnings);
+		const auto till = ReadString(root, *fields, SettingId::RuleTo, where, warnings);
+		const auto preset = ReadString(root, *fields, SettingId::RulePreset, where, warnings);
 		if (!from || !till || !preset) {
 			warnings.push_back(
 				u"%1: needs 'from', 'to' and 'preset', skipping it."_q
@@ -1035,7 +1186,7 @@ void WarnUnknownLists(
 		rule.till = *parsedTill;
 		rule.preset = *preset;
 
-		if (const auto days = fields->get("days")) {
+		if (const auto days = root.get(*fields, SettingId::RuleDays)) {
 			if (const auto list = days->as_array()) {
 				for (auto &&day : *list) {
 					const auto name = day.value<std::string_view>();
@@ -1072,11 +1223,12 @@ void WarnUnknownLists(
 // same answer here: both leave the question to [schedule] outside, which is a
 // value that has already been checked.
 [[nodiscard]] std::optional<QString> ReadRulesetOutside(
+		const SettingsReader &root,
 		const toml::table &fields,
 		const std::vector<Preset> &presets,
 		const QString &context,
 		std::vector<QString> &warnings) {
-	const auto outside = ReadString(fields, "outside", context, warnings);
+	const auto outside = ReadString(root, fields, SettingId::RulesetOutside, context, warnings);
 	if (!outside) {
 		return std::nullopt;
 	} else if (!KnownPresetReference(presets, *outside)) {
@@ -1089,11 +1241,12 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] std::vector<ScheduleRuleset> ReadRulesets(
+		const SettingsReader &root,
 		const toml::table &table,
 		const std::vector<Preset> &presets,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<ScheduleRuleset>();
-	const auto node = table.get("rulesets");
+	const auto node = root.get(table, SettingId::Rulesets);
 	if (!node) {
 		return result;
 	}
@@ -1118,7 +1271,7 @@ void WarnUnknownLists(
 		auto ruleset = ScheduleRuleset();
 		ruleset.sourceIndex = raw;
 		ruleset.sourceLine = int(fields->source().begin.line);
-		ruleset.name = ReadString(*fields, "name", position, warnings)
+		ruleset.name = ReadString(root, *fields, SettingId::RulesetName, position, warnings)
 			.value_or(QString())
 			.trimmed();
 		if (ruleset.name.isEmpty()) {
@@ -1144,8 +1297,9 @@ void WarnUnknownLists(
 		const auto context = u"schedule ruleset '%1'"_q.arg(ruleset.name);
 
 		if (const auto device = ReadString(
+				root,
 				*fields,
-				"device",
+				SettingId::RulesetDevice,
 				context,
 				warnings)) {
 			if (device->trimmed().isEmpty()) {
@@ -1155,7 +1309,7 @@ void WarnUnknownLists(
 				ruleset.device = device->trimmed();
 			}
 		}
-		if (const auto mode = ReadString(*fields, "mode", context, warnings)) {
+		if (const auto mode = ReadString(root, *fields, SettingId::RulesetMode, context, warnings)) {
 			if (const auto parsed = ParseRulesetMode(*mode)) {
 				ruleset.mode = *parsed;
 			} else {
@@ -1169,14 +1323,16 @@ void WarnUnknownLists(
 			}
 		}
 		ruleset.outside = ReadRulesetOutside(
+			root,
 			*fields,
 			presets,
 			context,
 			warnings);
 
-		if (const auto rules = fields->get("rules")) {
+		if (const auto rules = root.get(*fields, SettingId::NestedRules)) {
 			if (const auto inner = rules->as_array()) {
 				ruleset.rules = ReadScheduleRules(
+					root,
 					*inner,
 					presets,
 					[&](int at) {
@@ -1194,11 +1350,11 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Schedule ReadSchedule(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		const std::vector<Preset> &presets,
 		std::vector<QString> &warnings) {
 	auto result = Schedule();
-	const auto node = root.get("schedule");
+	const auto node = root.get(SettingId::Schedule);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1207,14 +1363,15 @@ void WarnUnknownLists(
 		return result;
 	}
 	const auto &table = *node->as_table();
-	result.enabled = ReadBool(table, "enabled_p", u"schedule"_q, warnings)
+	result.enabled = ReadBool(root, table, SettingId::ScheduleEnabled, u"schedule"_q, warnings)
 		.value_or(true);
 
 	// Read before the rules, so a file that names an outside preset and no
 	// windows at all still gets the name checked rather than silently ignored.
 	if (const auto outside = ReadString(
+			root,
 			table,
-			"outside",
+			SettingId::ScheduleOutside,
 			u"schedule"_q,
 			warnings)) {
 		if (KnownPresetReference(presets, *outside)) {
@@ -1229,9 +1386,10 @@ void WarnUnknownLists(
 		}
 	}
 
-	if (const auto rules = table.get("rules")) {
+	if (const auto rules = root.get(table, SettingId::FlatRules)) {
 		if (const auto array = rules->as_array()) {
 			result.rules = ReadScheduleRules(
+				root,
 				*array,
 				presets,
 				[](int at) { return u"schedule rule %1"_q.arg(at); },
@@ -1241,7 +1399,7 @@ void WarnUnknownLists(
 				.arg(At(*rules)));
 		}
 	}
-	result.rulesets = ReadRulesets(table, presets, warnings);
+	result.rulesets = ReadRulesets(root, table, presets, warnings);
 
 	// The flat array joins the rulesets as one of them, first, so everything
 	// downstream has a single shape to work with. It is the file's base layer:
@@ -1259,12 +1417,12 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] FocusSync ReadFocusSync(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		const std::vector<Preset> &presets,
 		std::vector<QString> &warnings) {
 	auto result = FocusSync();
 	result.exitPreset = QString::fromLatin1(kPreviousPreset);
-	const auto node = root.get("focus_sync");
+	const auto node = root.get(SettingId::FocusSync);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1274,11 +1432,11 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"focus_sync"_q;
-	result.enabled = ReadBool(table, "enabled_p", context, warnings)
+	result.enabled = ReadBool(root, table, SettingId::FocusEnabled, context, warnings)
 		.value_or(false);
-	result.enterPreset = ReadString(table, "enter_preset", context, warnings)
+	result.enterPreset = ReadString(root, table, SettingId::EnterPreset, context, warnings)
 		.value_or(QString());
-	result.exitPreset = ReadString(table, "exit_preset", context, warnings)
+	result.exitPreset = ReadString(root, table, SettingId::ExitPreset, context, warnings)
 		.value_or(QString::fromLatin1(kPreviousPreset));
 
 	if (result.enabled
@@ -1303,12 +1461,12 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Peek ReadPeek(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Peek();
 	result.hotkey = QString::fromLatin1(kDefaultHotkey);
 	result.autoOffSeconds = kDefaultPeekAutoOff;
-	const auto node = root.get("peek");
+	const auto node = root.get(SettingId::Peek);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1317,9 +1475,9 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"peek"_q;
-	result.hotkey = ReadString(table, "hotkey", context, warnings)
+	result.hotkey = ReadString(root, table, SettingId::PeekHotkey, context, warnings)
 		.value_or(QString::fromLatin1(kDefaultHotkey));
-	if (const auto autoOff = ReadString(table, "auto_off", context, warnings)) {
+	if (const auto autoOff = ReadString(root, table, SettingId::AutoOff, context, warnings)) {
 		if (const auto seconds = ParseDuration(*autoOff)) {
 			result.autoOffSeconds = *seconds;
 		} else {
@@ -1336,10 +1494,10 @@ void WarnUnknownLists(
 	// to say which: `tap' and `hotkey_length' fall back on `auto_off', and
 	// `tap_mobile' on the five minutes a phone gets when it says nothing.
 	const auto length = [&](
-			std::string_view key,
+			SettingId key,
 			std::optional<int> &into,
 			const QString &fallback) {
-		const auto text = ReadString(table, key, context, warnings);
+		const auto text = ReadString(root, table, key, context, warnings);
 		if (!text) {
 			return;
 		} else if (const auto seconds = ParseDuration(*text)) {
@@ -1347,27 +1505,27 @@ void WarnUnknownLists(
 		} else {
 			warnings.push_back(
 				u"peek: '%1' should look like \"5m\", \"90s\" or \"off\", "
-				"falling back to %2."_q.arg(Text(key), fallback));
+				"falling back to %2."_q.arg(Text(KeyName(key)), fallback));
 		}
 	};
-	length("tap", result.tapSeconds, u"'auto_off'"_q);
-	length("hotkey_length", result.hotkeyLengthSeconds, u"'auto_off'"_q);
-	length("tap_mobile", result.tapMobileSeconds, u"five minutes"_q);
+	length(SettingId::Tap, result.tapSeconds, u"'auto_off'"_q);
+	length(SettingId::HotkeyLength, result.hotkeyLengthSeconds, u"'auto_off'"_q);
+	length(SettingId::TapMobile, result.tapMobileSeconds, u"five minutes"_q);
 
 	// The three lock keys. Defaults rather than optionals: there is no third
 	// answer to "does a lock end a peek", and nothing falls back to anything
 	// else here - `end_on_app_lock_mobile_p' in particular is NOT
 	// `end_on_app_lock_p' for a phone, which is the whole reason it exists.
-	const auto flag = [&](std::string_view key, bool &into) {
-		if (const auto value = ReadBool(table, key, context, warnings)) {
+	const auto flag = [&](SettingId key, bool &into) {
+		if (const auto value = ReadBool(root, table, key, context, warnings)) {
 			into = *value;
 		}
 	};
-	flag("end_on_screen_lock_p", result.endOnScreenLock);
-	flag("end_on_app_lock_p", result.endOnAppLock);
-	flag("end_on_app_lock_mobile_p", result.endOnAppLockMobile);
-	flag("exit_hidden_chats_p", result.exitHiddenChats);
-	if (const auto delay = table.get("start_delay_seconds")) {
+	flag(SettingId::EndOnScreenLock, result.endOnScreenLock);
+	flag(SettingId::EndOnAppLock, result.endOnAppLock);
+	flag(SettingId::EndOnAppLockMobile, result.endOnAppLockMobile);
+	flag(SettingId::ExitHiddenChats, result.exitHiddenChats);
+	if (const auto delay = root.get(table, SettingId::StartDelay)) {
 		const auto integer = delay->as_integer();
 		const auto value = integer ? delay->value<int>() : std::optional<int>();
 		if (value && *value >= 0) {
@@ -1378,7 +1536,7 @@ void WarnUnknownLists(
 				"device default."_q.arg(At(*delay)));
 		}
 	}
-	if (const auto timeout = table.get("ready_timeout_seconds")) {
+	if (const auto timeout = root.get(table, SettingId::ReadyTimeout)) {
 		const auto integer = timeout->as_integer();
 		const auto value = integer ? timeout->value<int>() : std::optional<int>();
 		if (value && *value >= kPeekReadyTimeoutMinimumSeconds) {
@@ -1401,10 +1559,10 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Recent ReadRecent(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Recent();
-	const auto node = root.get("recent");
+	const auto node = root.get(SettingId::Recent);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1414,8 +1572,8 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"recent"_q;
-	const auto key = "stay_visible_after_close";
-	if (const auto stay = ReadString(table, key, context, warnings)) {
+	const auto key = SettingId::StayVisible;
+	if (const auto stay = ReadString(root, table, key, context, warnings)) {
 		if (const auto seconds = ParseDuration(*stay)) {
 			result.staySecondsAfterClose = *seconds;
 		} else {
@@ -1424,8 +1582,8 @@ void WarnUnknownLists(
 				"\"90s\", \"1h\" or \"off\", keeping it off."_q);
 		}
 	}
-	const auto styleKey = "after_close_chat_style";
-	if (const auto style = ReadString(table, styleKey, context, warnings)) {
+	const auto styleKey = SettingId::AfterCloseStyle;
+	if (const auto style = ReadString(root, table, styleKey, context, warnings)) {
 		if (const auto parsed = ParseRecentStyle(*style)) {
 			result.style = *parsed;
 		} else {
@@ -1434,7 +1592,7 @@ void WarnUnknownLists(
 				"\"stripe\" or \"timer\", drawing nothing."_q);
 		}
 	}
-	if (const auto scope = ReadString(table, "applies_to", context, warnings)) {
+	if (const auto scope = ReadString(root, table, SettingId::AppliesTo, context, warnings)) {
 		if (const auto parsed = ParseRecentScope(*scope)) {
 			result.scope = *parsed;
 		} else {
@@ -1448,10 +1606,10 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Overrides ReadOverrides(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Overrides();
-	const auto node = root.get("overrides");
+	const auto node = root.get(SettingId::Overrides);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1461,7 +1619,7 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"overrides"_q;
-	if (const auto scope = ReadString(table, "hide_scope", context, warnings)) {
+	if (const auto scope = ReadString(root, table, SettingId::HideScope, context, warnings)) {
 		if (const auto parsed = ParseHideScope(*scope)) {
 			result.hideScope = *parsed;
 		} else {
@@ -1479,10 +1637,10 @@ void WarnUnknownLists(
 // screen. Every key here is a device somebody owns, so there is no such thing
 // as an unknown key to warn about - only a value that is not a name at all.
 [[nodiscard]] std::vector<DeviceLabel> ReadDevices(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<DeviceLabel>();
-	const auto node = root.get("devices");
+	const auto node = root.get(SettingId::Devices);
 	if (!node) {
 		return result;
 	}
@@ -1492,7 +1650,7 @@ void WarnUnknownLists(
 			.arg(At(*node)));
 		return result;
 	}
-	for (auto &&[key, value] : *table) {
+	for (auto &&[key, value] : root.entries(*table, SettingId::DeviceLabel)) {
 		const auto id = Text(key.str()).trimmed();
 		const auto label = value.value<std::string_view>();
 		if (id.isEmpty()) {
@@ -1509,10 +1667,10 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Suggestions ReadSuggestions(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Suggestions();
-	const auto node = root.get("suggestions");
+	const auto node = root.get(SettingId::Suggestions);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1522,14 +1680,16 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	result.hideInvisible = ReadBool(
+		root,
 		table,
-		"hide_invisible_p",
+		SettingId::HideInvisible,
 		u"suggestions"_q,
 		warnings
 	).value_or(true);
 	result.recommendedChannels = ReadBool(
+		root,
 		table,
-		"recommended_channels_p",
+		SettingId::RecommendedChannels,
 		u"suggestions"_q,
 		warnings
 	).value_or(false);
@@ -1541,10 +1701,10 @@ void WarnUnknownLists(
 // table at all, because there is nothing here that deserves to be read
 // differently from the rest of the file.
 [[nodiscard]] Sync ReadSync(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Sync();
-	const auto node = root.get("sync");
+	const auto node = root.get(SettingId::Sync);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1554,8 +1714,9 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	result.sendAfterSave = ReadBool(
+		root,
 		table,
-		"send_after_save_p",
+		SettingId::SendAfterSave,
 		u"sync"_q,
 		warnings
 	).value_or(false);
@@ -1566,14 +1727,15 @@ void WarnUnknownLists(
 // 0, and is a choice only when 0 is listed). Anything else, including a valid
 // duration that is not listed, warns and keeps the fallback.
 [[nodiscard]] int ReadDurationChoice(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		std::initializer_list<int> choices,
 		const QString &spelled,
 		int fallback,
 		std::vector<QString> &warnings) {
-	const auto text = ReadString(table, key, context, warnings);
+	const auto text = ReadString(root, table, key, context, warnings);
 	if (!text) {
 		return fallback;
 	}
@@ -1585,7 +1747,7 @@ void WarnUnknownLists(
 	}
 	warnings.push_back(
 		u"%1: '%2' should be %3, not \"%4\", keeping %5 seconds."_q
-			.arg(context, Text(key), spelled, *text)
+			.arg(context, Text(KeyName(key)), spelled, *text)
 			.arg(fallback));
 	return fallback;
 }
@@ -1593,14 +1755,15 @@ void WarnUnknownLists(
 // A duration key that is "off" (0) or at least `minimum' seconds. A shorter
 // or unparseable value warns and keeps the fallback.
 [[nodiscard]] int ReadDurationAtLeast(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		int minimum,
 		const QString &spelled,
 		int fallback,
 		std::vector<QString> &warnings) {
-	const auto text = ReadString(table, key, context, warnings);
+	const auto text = ReadString(root, table, key, context, warnings);
 	if (!text) {
 		return fallback;
 	}
@@ -1610,7 +1773,7 @@ void WarnUnknownLists(
 	}
 	warnings.push_back(
 		u"%1: '%2' should be %3, not \"%4\", keeping %5 seconds."_q
-			.arg(context, Text(key), spelled, *text)
+			.arg(context, Text(KeyName(key)), spelled, *text)
 			.arg(fallback));
 	return fallback;
 }
@@ -1618,10 +1781,10 @@ void WarnUnknownLists(
 // [playback]: how voice and round video messages play. Shaped exactly like
 // ReadSuggestions, down to the warning for a value that is not a table.
 [[nodiscard]] Playback ReadPlayback(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Playback();
-	const auto node = root.get("playback");
+	const auto node = root.get(SettingId::Playback);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1631,12 +1794,13 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	result.privateChatQueue = ReadBool(
+		root,
 		table,
-		"private_chat_queue_p",
+		SettingId::PrivateChatQueue,
 		u"playback"_q,
 		warnings
 	).value_or(true);
-	if (const auto mode = ReadString(table, "after_voice", u"playback"_q, warnings)) {
+	if (const auto mode = ReadString(root, table, SettingId::AfterVoice, u"playback"_q, warnings)) {
 		if (*mode == u"resume_music"_q) {
 			result.afterVoice = VoiceContinuation::ResumeMusic;
 		} else if (*mode == u"unheard"_q) {
@@ -1648,19 +1812,22 @@ void WarnUnknownLists(
 		}
 	}
 	result.resumeMusicAfterVoice = ReadBool(
-		table, "resume_music_after_voice_p", u"playback"_q, warnings
+		root,
+		table, SettingId::ResumeMusic, u"playback"_q, warnings
 	).value_or(true);
 	result.seekStepSeconds = ReadDurationChoice(
+		root,
 		table,
-		"seek_step",
+		SettingId::SeekStep,
 		u"playback"_q,
 		{ 5, 10, 15, 30 },
 		u"\"5s\", \"10s\", \"15s\" or \"30s\""_q,
 		result.seekStepSeconds,
 		warnings);
 	result.privateListening = ReadBool(
+		root,
 		table,
-		"private_listening_p",
+		SettingId::PrivateListening,
 		u"playback"_q,
 		warnings
 	).value_or(true);
@@ -1668,10 +1835,10 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Playlists ReadPlaylists(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Playlists();
-	const auto node = root.get("playlists");
+	const auto node = root.get(SettingId::Playlists);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1681,20 +1848,23 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	result.autoSync = ReadBool(
+		root,
 		table,
-		"auto_sync_p",
+		SettingId::AutoSync,
 		u"playlists"_q,
 		warnings
 	).value_or(true);
 	result.menuItem = ReadBool(
+		root,
 		table,
-		"menu_item_p",
+		SettingId::MenuItem,
 		u"playlists"_q,
 		warnings
 	).value_or(true);
 	result.keepDownloaded = ReadBool(
+		root,
 		table,
-		"keep_downloaded_p",
+		SettingId::KeepDownloaded,
 		u"playlists"_q,
 		warnings
 	).value_or(true);
@@ -1706,52 +1876,58 @@ void WarnUnknownLists(
 // defaulted, a warning for a value of the wrong shape that keeps the default,
 // and a warning for a recording that is not a table.
 [[nodiscard]] MediaReplyRow ReadMediaReplyRow(
+		const SettingsReader &root,
 		const toml::table &table,
+		bool set,
 		const QString &context,
 		std::vector<QString> &warnings) {
 	auto result = MediaReplyRow();
-	const auto mode = [&](const char *key) -> std::optional<MediaReplyMode> {
-		if (!table.get(key)) return std::nullopt;
-		const auto text = ReadString(table, key, context, warnings);
+	const auto mode = [&](SettingId key) -> std::optional<MediaReplyMode> {
+		if (!root.get(table, key)) return std::nullopt;
+		const auto text = ReadString(root, table, key, context, warnings);
 		const auto value = text ? ParseMediaReplyMode(*text) : std::nullopt;
 		if (!value) warnings.push_back(context + u": invalid media reply mode; using Off."_q);
 		return value.value_or(MediaReplyMode::Off);
 	};
-	result.voice = mode("voice");
-	result.round = mode("round");
-	result.roundFollow = ReadBool(table, "round_follow_voice", context, warnings);
+	result.voice = mode(set ? SettingId::SetVoice : SettingId::Voice);
+	result.round = mode(set ? SettingId::SetRound : SettingId::Round);
+	result.roundFollow = ReadBool(root, table, (set ? SettingId::SetRoundFollow : SettingId::RoundFollow), context, warnings);
 	return result;
 }
 
 [[nodiscard]] MediaReplySettings ReadMediaReply(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = MediaReplySettings();
-	const auto node = root.get("media_reply");
+	const auto node = root.get(SettingId::MediaReply);
 	if (!node) return result;
 	const auto table = node->as_table();
 	if (!table) {
 		warnings.push_back(u"media_reply should be a table."_q);
 		return result;
 	}
-	if (const auto text = ReadString(*table, "text", u"media_reply"_q, warnings)) {
+	if (const auto text = ReadString(root, *table, SettingId::ReplyText, u"media_reply"_q, warnings)) {
 		result.text = *text;
 	}
-	const auto names = std::array{ "private", "groups", "channels" };
+	const auto names = std::array{
+		SettingId::MediaPrivate, SettingId::MediaGroups, SettingId::MediaChannels,
+	};
 	for (auto i = 0; i != int(names.size()); ++i) {
-		if (const auto row = table->get(names[i])) {
+		if (const auto row = root.get(*table, names[i])) {
 			if (const auto data = row->as_table()) {
-				result.defaults[i] = ReadMediaReplyRow(*data, Text(names[i]), warnings);
+				result.defaults[i] = ReadMediaReplyRow(root, *data, false, Text(KeyName(names[i])), warnings);
 			} else warnings.push_back(u"media_reply: chat type should be a table."_q);
 		}
 	}
-	if (const auto sets = (*table)["sets"].as_table()) {
-		for (const auto &[name, data] : TablesInFileOrder(*sets, u"media_reply.sets"_q, warnings)) {
+	if (const auto sets = root.get(*table, SettingId::MediaSets);
+			sets && sets->is_table()) {
+		for (const auto &[name, data] : TablesInFileOrder(root, *sets->as_table(), SettingId::MediaSetObject, u"media_reply.sets"_q, warnings)) {
 			auto set = MediaReplySet{ name,
-				ReadString(*data, "list", name, warnings).value_or(name), {},
-				ReadMediaReplyRow(*data, name, warnings) };
-			if (const auto peers = (*data)["peers"].as_array()) {
-				for (const auto &node : *peers) {
+				ReadString(root, *data, SettingId::MediaList, name, warnings).value_or(name), {},
+				ReadMediaReplyRow(root, *data, true, name, warnings) };
+			if (const auto peers = root.get(*data, SettingId::MediaPeers);
+					peers && peers->is_array()) {
+				for (const auto &node : *peers->as_array()) {
 					const auto text = node.value<std::string_view>();
 					const auto peer = text ? ParsePeerToken(Text(*text)) : std::nullopt;
 					if (peer && peer->kind != PeerTokenKind::Self) set.peers.push_back(*peer);
@@ -1765,10 +1941,10 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] Recording ReadRecording(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = Recording();
-	const auto node = root.get("recording");
+	const auto node = root.get(SettingId::Recording);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1778,37 +1954,40 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"recording"_q;
-	const auto flag = [&](std::string_view key, bool &value) {
-		value = ReadBool(table, key, context, warnings).value_or(value);
+	const auto flag = [&](SettingId key, bool &value) {
+		value = ReadBool(root, table, key, context, warnings).value_or(value);
 	};
-	flag("keep_across_chats_p", result.keepAcrossChats);
-	flag("background_p", result.background);
-	flag("round_float_p", result.roundFloat);
-	flag("keep_discarded_p", result.keepDiscarded);
-	flag("send_elsewhere_p", result.sendElsewhere);
-	flag("call_pause_p", result.callPause);
-	flag("headset_p", result.headset);
-	flag("headset_hold_start_p", result.headsetHoldStart);
-	flag("preview_trim_p", result.previewTrim);
+	flag(SettingId::KeepAcrossChats, result.keepAcrossChats);
+	flag(SettingId::Background, result.background);
+	flag(SettingId::RoundFloat, result.roundFloat);
+	flag(SettingId::KeepDiscarded, result.keepDiscarded);
+	flag(SettingId::SendElsewhere, result.sendElsewhere);
+	flag(SettingId::CallPause, result.callPause);
+	flag(SettingId::Headset, result.headset);
+	flag(SettingId::HeadsetHoldStart, result.headsetHoldStart);
+	flag(SettingId::PreviewTrim, result.previewTrim);
 	result.roundJournalSeconds = ReadDurationChoice(
+		root,
 		table,
-		"round_journal",
+		SettingId::RoundJournal,
 		context,
 		{ 0, 1, 2, 5 },
 		u"\"off\", \"1s\", \"2s\" or \"5s\""_q,
 		result.roundJournalSeconds,
 		warnings);
 	result.binKeepSeconds = ReadDurationAtLeast(
+		root,
 		table,
-		"bin_keep",
+		SettingId::BinKeep,
 		context,
 		3600,
 		u"\"off\" or at least \"1h\", such as \"48h\" or \"7d\""_q,
 		result.binKeepSeconds,
 		warnings);
 	result.longNudgeSeconds = ReadDurationAtLeast(
+		root,
 		table,
-		"long_nudge",
+		SettingId::LongNudge,
 		context,
 		60,
 		u"\"off\" or at least \"1m\", such as \"30m\""_q,
@@ -1821,12 +2000,13 @@ void WarnUnknownLists(
 // stay_visible_after_close already are - the same spellings, the same parser,
 // and a warning that keeps the default rather than guessing at a number.
 [[nodiscard]] int ReadSeconds(
+		const SettingsReader &root,
 		const toml::table &table,
-		std::string_view key,
+		SettingId key,
 		const QString &context,
 		int fallback,
 		std::vector<QString> &warnings) {
-	const auto text = ReadString(table, key, context, warnings);
+	const auto text = ReadString(root, table, key, context, warnings);
 	if (!text) {
 		return fallback;
 	}
@@ -1834,7 +2014,7 @@ void WarnUnknownLists(
 	if (!seconds) {
 		warnings.push_back(
 			u"%1: '%2' should look like \"10s\", \"5m\" or \"24h\", keeping "
-			"%3 seconds."_q.arg(context, Text(key)).arg(fallback));
+			"%3 seconds."_q.arg(context, Text(KeyName(key))).arg(fallback));
 		return fallback;
 	}
 	return *seconds;
@@ -1844,10 +2024,10 @@ void WarnUnknownLists(
 // trade is offered. Shaped like ReadPeek - two flags and three durations, all
 // defaulted, so a file that says nothing gets the documented behaviour.
 [[nodiscard]] LastSeen ReadLastSeen(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = LastSeen();
-	const auto node = root.get("last_seen");
+	const auto node = root.get(SettingId::LastSeen);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -1857,25 +2037,28 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"last_seen"_q;
-	result.reasons = ReadBool(table, "reasons_p", context, warnings)
+	result.reasons = ReadBool(root, table, SettingId::Reasons, context, warnings)
 		.value_or(true);
-	result.trade = ReadBool(table, "trade_p", context, warnings)
+	result.trade = ReadBool(root, table, SettingId::Trade, context, warnings)
 		.value_or(true);
 	result.tradeHoldSeconds = ReadSeconds(
+		root,
 		table,
-		"trade_hold",
+		SettingId::TradeHold,
 		context,
 		result.tradeHoldSeconds,
 		warnings);
 	result.tradeRememberSeconds = ReadSeconds(
+		root,
 		table,
-		"trade_remember",
+		SettingId::TradeRemember,
 		context,
 		result.tradeRememberSeconds,
 		warnings);
 	result.tradeCooldownSeconds = ReadSeconds(
+		root,
 		table,
-		"trade_cooldown",
+		SettingId::TradeCooldown,
 		context,
 		result.tradeCooldownSeconds,
 		warnings);
@@ -1942,10 +2125,11 @@ void WarnUnknownLists(
 }
 
 [[nodiscard]] std::vector<ScreenTimeBudget> ReadBudgets(
+		const SettingsReader &root,
 		const toml::table &table,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<ScreenTimeBudget>();
-	const auto node = table.get("budgets");
+	const auto node = root.get(table, SettingId::Budgets);
 	if (!node) {
 		return result;
 	}
@@ -1971,8 +2155,8 @@ void WarnUnknownLists(
 		// shifted when a budget broke would make every edit made from a screen
 		// land on the wrong budget.
 		budget.sourceIndex = index - 1;
-		const auto target = ReadString(*fields, "target", where, warnings);
-		const auto perDay = ReadString(*fields, "per_day", where, warnings);
+		const auto target = ReadString(root, *fields, SettingId::BudgetTarget, where, warnings);
+		const auto perDay = ReadString(root, *fields, SettingId::PerDay, where, warnings);
 		if (!target || !perDay) {
 			warnings.push_back(
 				u"%1: needs 'target' and 'per_day', skipping it."_q.arg(where));
@@ -1989,7 +2173,7 @@ void WarnUnknownLists(
 			continue;
 		}
 		budget.perDaySeconds = *seconds;
-		if (const auto mode = ReadString(*fields, "mode", where, warnings)) {
+		if (const auto mode = ReadString(root, *fields, SettingId::BudgetMode, where, warnings)) {
 			if (const auto parsed = ParseBudgetMode(*mode)) {
 				budget.mode = *parsed;
 			} else {
@@ -1998,12 +2182,13 @@ void WarnUnknownLists(
 			}
 		}
 		budget.snoozeSeconds = ReadSeconds(
+			root,
 			*fields,
-			"snooze",
+			SettingId::Snooze,
 			where,
 			budget.snoozeSeconds,
 			warnings);
-		if (const auto count = fields->get("snoozes_per_day")) {
+		if (const auto count = root.get(*fields, SettingId::SnoozesPerDay)) {
 			const auto value = count->value<int>();
 			if (!value || *value < 0) {
 				warnings.push_back(u"%1: 'snoozes_per_day' should be a whole "
@@ -2022,10 +2207,10 @@ void WarnUnknownLists(
 // Every threshold is applied at read time rather than while recording, which
 // is what makes changing one re-derive the history it already has.
 [[nodiscard]] ScreenTime ReadScreenTime(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	auto result = ScreenTime();
-	const auto node = root.get("screen_time");
+	const auto node = root.get(SettingId::ScreenTime);
 	if (!node) {
 		return result;
 	} else if (!node->as_table()) {
@@ -2035,27 +2220,30 @@ void WarnUnknownLists(
 	}
 	const auto &table = *node->as_table();
 	const auto context = u"screen_time"_q;
-	result.enabled = ReadBool(table, "enabled_p", context, warnings)
+	result.enabled = ReadBool(root, table, SettingId::ScreenTimeEnabled, context, warnings)
 		.value_or(false);
 	result.actionSpanSeconds = ReadSeconds(
+		root,
 		table,
-		"action_span",
+		SettingId::ActionSpan,
 		context,
 		result.actionSpanSeconds,
 		warnings);
 	result.activeGapSeconds = ReadSeconds(
+		root,
 		table,
-		"active_gap",
+		SettingId::ActiveGap,
 		context,
 		result.activeGapSeconds,
 		warnings);
 	result.idleAfterSeconds = ReadSeconds(
+		root,
 		table,
-		"idle_after",
+		SettingId::IdleAfter,
 		context,
 		result.idleAfterSeconds,
 		warnings);
-	if (const auto days = table.get("retention_days")) {
+	if (const auto days = root.get(table, SettingId::RetentionDays)) {
 		const auto value = days->value<int>();
 		if (!value || *value < 0) {
 			warnings.push_back(u"screen_time: 'retention_days' should be a "
@@ -2065,7 +2253,7 @@ void WarnUnknownLists(
 			result.retentionDays = *value;
 		}
 	}
-	result.budgets = ReadBudgets(table, warnings);
+	result.budgets = ReadBudgets(root, table, warnings);
 	return result;
 }
 
@@ -2074,10 +2262,10 @@ void WarnUnknownLists(
 // are still where they were, so it reads what it understands and says out loud
 // that there may be more of the file than it can see.
 [[nodiscard]] int ReadVersion(
-		const SettingsRootReader &root,
+		const SettingsReader &root,
 		std::vector<QString> &warnings) {
 	const auto result = kDefaultSettingsVersion;
-	const auto node = root.get("version");
+	const auto node = root.get(SettingId::Version);
 	if (!node) {
 		return result;
 	}
@@ -2105,6 +2293,29 @@ void WarnUnknownLists(
 }
 
 } // namespace
+
+const SettingDescriptor &DescribeSetting(SettingId id) {
+	return kSettingDescriptors[size_t(id)];
+}
+
+const SettingDescriptor *FindSettingDescriptor(const SettingAddress &address) {
+	for (const auto &descriptor : kSettingDescriptors) {
+		if (Matches(descriptor, address)) return &descriptor;
+	}
+	return nullptr;
+}
+
+SettingScope SettingsScope(const SettingAddress &address) {
+	if (!FindSettingDescriptor(address)
+		|| !std::holds_alternative<QString>(address.back())) {
+		return SettingScope::Unknown;
+	}
+	auto table = std::vector<QString>();
+	for (auto i = address.begin(); i != address.end() - 1; ++i) {
+		if (const auto key = std::get_if<QString>(&*i)) table.push_back(*key);
+	}
+	return SettingsScope(table, std::get<QString>(address.back()));
+}
 
 const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 	static const auto result = std::vector<SettingsScopeTable>{
@@ -2803,23 +3014,27 @@ bool PreviewAlways(
 
 namespace {
 
-[[nodiscard]] ParseResult ReadSettingsTree(const toml::table &table) {
+[[nodiscard]] ParseResult ReadSettingsTree(
+		const toml::table &table,
+		bool trace = false) {
 	auto result = ParseResult();
-	const auto root = SettingsRootReader{ table, result.readRoots };
+	const auto root = SettingsReader{ table, result.readRoots, trace ? &result.reads : nullptr };
 
 	result.settings.version = ReadVersion(root, result.warnings);
 	result.settings.notifications = ReadNotifications(root, result.warnings);
 
-	if (const auto premium = root.get("premium")) {
+	if (const auto premium = root.get(SettingId::Premium)) {
 		if (const auto table = premium->as_table()) {
 			result.settings.premium.enabled = ReadBool(
+				root,
 				*table,
-				"enabled_p",
+				SettingId::PremiumEnabled,
 				u"premium"_q,
 				result.warnings).value_or(true);
 			WarnRetired(
+				root,
 				*table,
-				"enabled",
+				SettingId::RetiredPremium,
 				u"premium"_q,
 				u"it is spelled 'enabled_p' now"_q,
 				result.warnings);
@@ -2828,7 +3043,7 @@ namespace {
 				.arg(At(*premium)));
 		}
 	}
-	if (const auto retired = root.get("list_order")) {
+	if (const auto retired = root.get(SettingId::RetiredRootOrder)) {
 		result.warnings.push_back(
 			u"'list_order' at the top of the file is no longer a setting (%1); "
 			"each preset writes its own."_q.arg(At(*retired)));
@@ -2837,8 +3052,9 @@ namespace {
 	result.settings.lists = ReadLists(root, result.warnings);
 
 	auto expander = Expander(
-		ReadSets(root, "list_sets", "list_order", result.warnings),
-		ReadSets(root, "folder_sets", "folders", result.warnings),
+		root,
+		ReadSets(root, SettingId::ListSets, SettingId::ListSetObject, SettingId::ListSetOrder, result.warnings),
+		ReadSets(root, SettingId::FolderSets, SettingId::FolderSetObject, SettingId::FolderSetOrder, result.warnings),
 		result.warnings);
 	result.settings.presets = ReadPresets(
 		root,
@@ -2951,9 +3167,10 @@ namespace {
 	return result;
 }
 
-} // namespace
-
-ParseResult ParseSettings(const QString &text, const QString &path) {
+ParseResult ParseSettingsImpl(
+		const QString &text,
+		const QString &path,
+		bool trace) {
 	auto result = ParseResult();
 	const auto utf8 = text.toUtf8();
 	auto parsed = toml::parse(
@@ -2967,7 +3184,241 @@ ParseResult ParseSettings(const QString &text, const QString &path) {
 			.arg(Text(error.description()));
 		return result;
 	}
-	return ReadSettingsTree(parsed.table());
+	return ReadSettingsTree(parsed.table(), trace);
+}
+
+} // namespace
+
+ParseResult ParseSettings(const QString &text, const QString &path) {
+	return ParseSettingsImpl(text, path, false);
+}
+
+ParseResult ParseSettingsWithTrace(const QString &text, const QString &path) {
+	return ParseSettingsImpl(text, path, true);
+}
+
+namespace {
+
+template <typename T>
+[[nodiscard]] QVariant OptionalValue(const std::optional<T> &value) {
+	return value ? QVariant::fromValue(*value) : QVariant();
+}
+
+[[nodiscard]] QString VoiceName(VoiceContinuation value) {
+	switch (value) {
+	case VoiceContinuation::ResumeMusic: return u"resume_music"_q;
+	case VoiceContinuation::Unheard: return u"unheard"_q;
+	case VoiceContinuation::AllFollowing: return u"all_following"_q;
+	}
+	return {};
+}
+
+template <typename Row>
+[[nodiscard]] const Row *AtRawIndex(const std::vector<Row> &rows, size_t ordinal) {
+	for (const auto &row : rows) {
+		if (row.sourceIndex >= 0 && size_t(row.sourceIndex) == ordinal) {
+			return &row;
+		}
+	}
+	return nullptr;
+}
+
+[[nodiscard]] QVariantList PeerValues(const std::vector<PeerIdValue> &peers) {
+	auto result = QVariantList();
+	for (const auto peer : peers) result.push_back(QVariant::fromValue(peer));
+	return result;
+}
+
+} // namespace
+
+QVariant EffectiveSettingValue(
+		const Settings &settings,
+		const SettingAddress &address) {
+	const auto descriptor = FindSettingDescriptor(address);
+	if (!descriptor) return {};
+	switch (descriptor->id) {
+	case SettingId::Version: return settings.version;
+	case SettingId::ScheduleEnabled: return settings.schedule.enabled;
+	case SettingId::ScheduleOutside: return settings.schedule.outside;
+	case SettingId::FocusEnabled: return settings.focusSync.enabled;
+	case SettingId::EnterPreset: return settings.focusSync.enterPreset;
+	case SettingId::ExitPreset: return settings.focusSync.exitPreset;
+	case SettingId::PeekHotkey: return settings.peek.hotkey;
+	case SettingId::AutoOff: return settings.peek.autoOffSeconds;
+	case SettingId::Tap: return PeekTapSeconds(settings);
+	case SettingId::HotkeyLength: return PeekHotkeySeconds(settings);
+	case SettingId::TapMobile: return settings.peek.tapMobileSeconds.value_or(300);
+	case SettingId::EndOnScreenLock: return settings.peek.endOnScreenLock;
+	case SettingId::EndOnAppLock: return settings.peek.endOnAppLock;
+	case SettingId::EndOnAppLockMobile: return settings.peek.endOnAppLockMobile;
+	case SettingId::ExitHiddenChats: return settings.peek.exitHiddenChats;
+	case SettingId::StartDelay: return OptionalValue(settings.peek.startDelaySeconds);
+	case SettingId::ReadyTimeout: return PeekReadyTimeoutSeconds(settings);
+	case SettingId::StayVisible: return settings.recent.staySecondsAfterClose;
+	case SettingId::AfterCloseStyle: return RecentStyleName(settings.recent.style);
+	case SettingId::AppliesTo: return RecentScopeName(settings.recent.scope);
+	case SettingId::HideScope: return HideScopeName(settings.overrides.hideScope);
+	case SettingId::HideInvisible: return settings.suggestions.hideInvisible;
+	case SettingId::RecommendedChannels: return settings.suggestions.recommendedChannels;
+	case SettingId::SendAfterSave: return settings.sync.sendAfterSave;
+	case SettingId::PrivateChatQueue: return settings.playback.privateChatQueue;
+	case SettingId::AfterVoice: return VoiceName(settings.playback.afterVoice);
+	case SettingId::ResumeMusic: return settings.playback.resumeMusicAfterVoice;
+	case SettingId::SeekStep: return settings.playback.seekStepSeconds;
+	case SettingId::PrivateListening: return settings.playback.privateListening;
+	case SettingId::AutoSync: return settings.playlists.autoSync;
+	case SettingId::MenuItem: return settings.playlists.menuItem;
+	case SettingId::KeepDownloaded: return settings.playlists.keepDownloaded;
+	case SettingId::ReplyText: return settings.mediaReply.text;
+	case SettingId::KeepAcrossChats: return settings.recording.keepAcrossChats;
+	case SettingId::Background: return settings.recording.background;
+	case SettingId::RoundFloat: return settings.recording.roundFloat;
+	case SettingId::KeepDiscarded: return settings.recording.keepDiscarded;
+	case SettingId::SendElsewhere: return settings.recording.sendElsewhere;
+	case SettingId::CallPause: return settings.recording.callPause;
+	case SettingId::Headset: return settings.recording.headset;
+	case SettingId::HeadsetHoldStart: return settings.recording.headsetHoldStart;
+	case SettingId::PreviewTrim: return settings.recording.previewTrim;
+	case SettingId::RoundJournal: return settings.recording.roundJournalSeconds;
+	case SettingId::BinKeep: return settings.recording.binKeepSeconds;
+	case SettingId::LongNudge: return settings.recording.longNudgeSeconds;
+	case SettingId::Reasons: return settings.lastSeen.reasons;
+	case SettingId::Trade: return settings.lastSeen.trade;
+	case SettingId::TradeHold: return settings.lastSeen.tradeHoldSeconds;
+	case SettingId::TradeRemember: return settings.lastSeen.tradeRememberSeconds;
+	case SettingId::TradeCooldown: return settings.lastSeen.tradeCooldownSeconds;
+	case SettingId::ScreenTimeEnabled: return settings.screenTime.enabled;
+	case SettingId::ActionSpan: return settings.screenTime.actionSpanSeconds;
+	case SettingId::ActiveGap: return settings.screenTime.activeGapSeconds;
+	case SettingId::IdleAfter: return settings.screenTime.idleAfterSeconds;
+	case SettingId::RetentionDays: return settings.screenTime.retentionDays;
+	case SettingId::PremiumEnabled: return settings.premium.enabled;
+	case SettingId::PreviewAlways: {
+		auto result = QStringList();
+		if (settings.notifications.magicBots) result.push_back(u"MAGIC_BOTS"_q);
+		if (settings.notifications.magicChannels) result.push_back(u"MAGIC_CHANNELS"_q);
+		static const auto names = std::array{ "private", "group", "channel", "bot" };
+		for (const auto &peer : settings.notifications.previewAlways) {
+			result.push_back(u"%1:%2"_q.arg(Text(names[size_t(peer.kind)])).arg(peer.id));
+		}
+		return result;
+	}
+	case SettingId::Title:
+	case SettingId::Kinds:
+	case SettingId::Members: {
+		const auto list = settings.list(std::get<QString>(address[1]));
+		if (!list) return {};
+		if (descriptor->id == SettingId::Title) return list->title;
+		if (descriptor->id == SettingId::Members) return PeerValues(list->members);
+		auto kinds = QStringList();
+		for (const auto kind : list->kinds) kinds.push_back(ChatKindName(kind));
+		return kinds;
+	}
+	case SettingId::DeviceLabel:
+		for (const auto &device : settings.devices) {
+			if (device.id == std::get<QString>(address[1])) return device.label;
+		}
+		return std::get<QString>(address[1]);
+	case SettingId::DefaultViewName:
+	case SettingId::PresetHotkey:
+	case SettingId::HideArchive:
+	case SettingId::HideAddStory:
+	case SettingId::HideEverywhere:
+	case SettingId::PresetStories:
+	case SettingId::PresetPins: {
+		const auto preset = settings.preset(std::get<QString>(address[1]));
+		if (!preset) return {};
+		switch (descriptor->id) {
+		case SettingId::DefaultViewName: return preset->viewName;
+		case SettingId::PresetHotkey: return preset->hotkey;
+		case SettingId::HideArchive: return preset->hideArchive.value_or(true);
+		case SettingId::HideAddStory: return preset->hideAddStory.value_or(true);
+		case SettingId::HideEverywhere: return preset->hideEverywhere.value_or(false);
+		case SettingId::PresetStories:
+			return StoryPolicyName(preset->stories.value_or(StoryPolicy::Follow));
+		default: return PeerValues(preset->pinned);
+		}
+	}
+	case SettingId::Voice:
+	case SettingId::Round:
+	case SettingId::RoundFollow: {
+		const auto &kind = std::get<QString>(address[1]);
+		const auto index = (kind == u"private"_q) ? 0 : (kind == u"groups"_q) ? 1 : 2;
+		const auto &row = settings.mediaReply.defaults[index];
+		const auto follows = row.roundFollow.value_or(true);
+		const auto voice = row.voice.value_or(MediaReplyMode::Off);
+		if (descriptor->id == SettingId::RoundFollow) return follows;
+		return MediaReplyModeName((descriptor->id == SettingId::Voice || follows)
+			? voice : row.round.value_or(MediaReplyMode::Off));
+	}
+	case SettingId::MediaList:
+	case SettingId::MediaPeers:
+	case SettingId::SetVoice:
+	case SettingId::SetRound:
+	case SettingId::SetRoundFollow: {
+		for (const auto &set : settings.mediaReply.sets) {
+			if (set.name != std::get<QString>(address[2])) continue;
+			if (descriptor->id == SettingId::MediaList) return set.list;
+			if (descriptor->id == SettingId::SetRoundFollow) {
+				return OptionalValue(set.row.roundFollow);
+			}
+			if (descriptor->id == SettingId::MediaPeers) {
+				auto peers = QStringList();
+				for (const auto &peer : set.peers) peers.push_back(PeerTokenText(peer).value_or(QString()));
+				return peers;
+			}
+			const auto &mode = (descriptor->id == SettingId::SetVoice)
+				? set.row.voice : set.row.round;
+			return mode ? QVariant(MediaReplyModeName(*mode)) : QVariant();
+		}
+		return {};
+	}
+	case SettingId::RulesetName:
+	case SettingId::RulesetDevice:
+	case SettingId::RulesetMode:
+	case SettingId::RulesetOutside: {
+		const auto row = AtRawIndex(settings.schedule.rulesets, std::get<size_t>(address[2]));
+		if (!row) return {};
+		if (descriptor->id == SettingId::RulesetName) return row->name;
+		if (descriptor->id == SettingId::RulesetDevice) return row->device;
+		if (descriptor->id == SettingId::RulesetMode) return RulesetModeName(row->mode);
+		return row->outside.value_or(settings.schedule.outside);
+	}
+	case SettingId::RuleFrom:
+	case SettingId::RuleTo:
+	case SettingId::RuleEnabled:
+	case SettingId::RulePreset:
+	case SettingId::RuleDays: {
+		const auto ruleset = address.size() == 6
+			? AtRawIndex(settings.schedule.rulesets, std::get<size_t>(address[2]))
+			: nullptr;
+		if (address.size() == 6 && !ruleset) return {};
+		const auto row = AtRawIndex(ruleset ? ruleset->rules : settings.schedule.rules,
+			std::get<size_t>(address[address.size() - 2]));
+		if (!row) return {};
+		if (descriptor->id == SettingId::RuleFrom) return row->from;
+		if (descriptor->id == SettingId::RuleTo) return row->till;
+		if (descriptor->id == SettingId::RulePreset) return row->preset;
+		if (descriptor->id == SettingId::RuleEnabled) return row->enabled;
+		auto days = QStringList();
+		for (const auto day : row->days) days.push_back(WeekdayName(day));
+		return days;
+	}
+	case SettingId::BudgetTarget:
+	case SettingId::PerDay:
+	case SettingId::BudgetMode:
+	case SettingId::Snooze:
+	case SettingId::SnoozesPerDay: {
+		const auto row = AtRawIndex(settings.screenTime.budgets, std::get<size_t>(address[2]));
+		if (!row) return {};
+		if (descriptor->id == SettingId::BudgetTarget) return row->target;
+		if (descriptor->id == SettingId::PerDay) return row->perDaySeconds;
+		if (descriptor->id == SettingId::BudgetMode) return BudgetModeName(row->mode);
+		if (descriptor->id == SettingId::Snooze) return row->snoozeSeconds;
+		return row->snoozesPerDay;
+	}
+	default: return {};
+	}
 }
 
 namespace {
@@ -2981,6 +3432,7 @@ struct ParsedLayerFile {
 		const QString &text,
 		const QString &path,
 		bool present,
+		bool trace,
 		SettingsLayerFileParse &report) {
 	report.path = path;
 	report.present = present;
@@ -2999,7 +3451,7 @@ struct ParsedLayerFile {
 			.arg(Text(error.description()));
 		return std::nullopt;
 	}
-	report.parsed = ReadSettingsTree(parsed.table());
+	report.parsed = ReadSettingsTree(parsed.table(), trace);
 	return std::move(parsed.table());
 }
 
@@ -3007,9 +3459,10 @@ struct ParsedLayerFile {
 		const QString &text,
 		const QString &path,
 		bool present,
+		bool trace,
 		const std::optional<SettingsLayerText> &good,
 		SettingsLayerFileReport &report) {
-	if (auto parsed = ParseLayerFile(text, path, present, report.current)) {
+	if (auto parsed = ParseLayerFile(text, path, present, trace, report.current)) {
 		report.usable = true;
 		return { { text, path }, std::move(*parsed) };
 	}
@@ -3019,6 +3472,7 @@ struct ParsedLayerFile {
 				good->text,
 				good->path,
 				true,
+				trace,
 				*report.good)) {
 			report.usable = true;
 			report.usedGood = true;
@@ -3162,12 +3616,14 @@ LayerSettingsResult LayerSettings(
 		globalText,
 		globalPath,
 		options.globalPresent,
+		options.traceReads,
 		options.globalGood,
 		result.global);
 	auto account = SelectLayerFile(
 		accountText,
 		accountPath,
 		options.accountPresent,
+		options.traceReads,
 		options.accountGood,
 		result.account);
 	const auto utf8 = global.source.text.toUtf8();
@@ -3190,7 +3646,7 @@ LayerSettingsResult LayerSettings(
 		globalSettings,
 		options.followListMembers,
 		result);
-	result.effective = ReadSettingsTree(merged.table());
+	result.effective = ReadSettingsTree(merged.table(), options.traceReads);
 	result.effective.warnings.clear();
 	return result;
 }

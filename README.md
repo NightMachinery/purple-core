@@ -584,6 +584,11 @@ for a time in the future; clients sweep at start and every
 direction)` stops at 0 going back and one second before the end going forward,
 and never moves a forward seek backwards.
 
+## Settings editor
+
+See [the settings editor core contract](docs/settings-editor.md) for key
+discovery, source tracing and effective values.
+
 ## Settings scope and Reset (source candidate)
 
 The shared per-key scope registry and source-bound Reset/app-wide removal

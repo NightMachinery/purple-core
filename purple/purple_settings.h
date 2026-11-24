@@ -11,8 +11,11 @@ option) any later version.
 #include "purple/purple_media_reply.h"
 
 #include <QtCore/QString>
+#include <QtCore/QVariant>
 
 #include <optional>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 // The parsed form of settings.toml. Deliberately free of every tdesktop
@@ -59,6 +62,57 @@ struct SettingsScopeTable {
 [[nodiscard]] SettingScope SettingsScope(
 	const QString &table,
 	const QString &key);
+
+// Strings are decoded TOML keys. Array positions are zero-based raw ordinals.
+using SettingAddressPart = std::variant<QString, size_t>;
+using SettingAddress = std::vector<SettingAddressPart>;
+
+enum class SettingId {
+#define PURPLE_SETTING(id, ...) id,
+#include "purple/purple_setting_keys.inc"
+#undef PURPLE_SETTING
+	Count,
+};
+
+enum class SettingCodec {
+	Table,
+	Array,
+	Boolean,
+	Integer,
+	String,
+	Choice,
+	Duration,
+	Time,
+	Retired,
+	Future,
+};
+
+struct SettingDescriptor {
+	SettingId id;
+	std::string_view key;
+	// Dot-separated patterns separated by '|'. '*' matches one key and
+	// '[]' matches one ordinal. Several readers share the same field contract.
+	std::string_view patterns;
+	SettingCodec codec;
+	// A TOML value, an @context marker, or empty for namespace/diagnostic rows.
+	std::string_view fallback;
+	std::string_view help;
+	std::string_view constraints;
+};
+
+[[nodiscard]] const SettingDescriptor &DescribeSetting(SettingId id);
+[[nodiscard]] const SettingDescriptor *FindSettingDescriptor(
+	const SettingAddress &address);
+[[nodiscard]] SettingScope SettingsScope(const SettingAddress &address);
+
+struct SettingRead {
+	SettingId id;
+	SettingAddress address;
+	bool present = false;
+	QString sourcePath;
+	int line = 0;
+	int column = 0;
+};
 
 // Peer ids exactly as written in the file. Turning these into tdesktop PeerIds
 // is the engine's job; the parser stays ignorant of what a peer is.
@@ -1130,6 +1184,7 @@ struct ParseResult {
 	std::vector<QString> warnings;
 	QString error;
 	std::vector<QString> readRoots;
+	std::vector<SettingRead> reads;
 
 	[[nodiscard]] bool ok() const {
 		return error.isEmpty();
@@ -1147,6 +1202,7 @@ struct SettingsLayerOptions {
 	bool accountPresent = true;
 	std::optional<SettingsLayerText> globalGood;
 	std::optional<SettingsLayerText> accountGood;
+	bool traceReads = false;
 };
 
 struct SettingsLayerFileParse {
@@ -1199,6 +1255,17 @@ struct LayerSettingsResult {
 [[nodiscard]] ParseResult ParseSettings(
 	const QString &text,
 	const QString &path);
+
+[[nodiscard]] ParseResult ParseSettingsWithTrace(
+	const QString &text,
+	const QString &path);
+
+// Values from the actual parsed model. Durations and times use seconds and
+// minutes respectively. An invalid QVariant denotes a contextual/unavailable
+// value or a row the parser skipped.
+[[nodiscard]] QVariant EffectiveSettingValue(
+	const Settings &settings,
+	const SettingAddress &address);
 
 [[nodiscard]] bool PreviewAlways(
 	const Settings &settings,
