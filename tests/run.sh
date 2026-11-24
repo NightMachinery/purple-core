@@ -74,6 +74,7 @@ Sources=(
     purple/purple_account_files.cpp
     purple/purple_local_choice.cpp
     purple/purple_settings.cpp
+    purple/purple_settings_edit.cpp
     purple/purple_splice.cpp
     purple/purple_state.cpp
     purple/purple_config_sync.cpp

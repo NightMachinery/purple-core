@@ -3,6 +3,7 @@ purple-core - the Work Mode core shared by Purple Telegram apps.
 Licensed under the GNU General Public License, version 2 or later.
 */
 #include "purple/purple_settings.h"
+#include "purple/purple_settings_edit.h"
 
 #include <algorithm>
 #include <iostream>
@@ -131,11 +132,73 @@ void TestLayerTrace() {
 			[&](const auto &read) { return read.id == expected.first && read.sourcePath == expected.second; }));
 	}
 }
+void TestScalarEdits() {
+	const auto original = QByteArray("\xef\xbb\xbf") + QByteArray(
+		"# fixture\r\n"
+		"version  =  +2 # retain\r\n"
+		"lists.'m.😊' = { unknown = 'é', title = 'old', members = [] }\r\n"
+		"[screen_time]\r\n"
+		"retention_days = 90 # note\r\n"
+		"[peek]\r\n"
+		"auto_off = \"\"\"fake header\r\n"
+		"[recording]\r\n"
+		"\"\"\"\r\n"
+		"tap = '2m'");
+	const auto revise = [](const QByteArray &bytes, const SettingAddress &address,
+			std::optional<SettingScalar> value) {
+		return EditSettingScalar(bytes, MapSettingsSource(bytes).revision, address, value);
+	};
+	const auto title = SettingAddress{ u"lists"_q, u"m.😊"_q, u"title"_q };
+	const auto map = MapSettingsSource(original);
+	CHECK(map.ok());
+	const auto at = std::find_if(map.nodes.begin(), map.nodes.end(),
+		[&](const auto &node) { return node.address == title; });
+	CHECK(at != map.nodes.end() && at->token
+		&& original.mid(at->token->begin, at->token->end - at->token->begin) == "'old'");
+	const auto updated = revise(original, title, SettingScalar(u"new é"_q));
+	auto expected = original;
+	expected.replace("title = 'old'", "title = 'new é'");
+	CHECK(updated.status == SettingsEditStatus::Changed);
+	CHECK(updated.bytes == expected);
+	CHECK(revise(updated.bytes, title, SettingScalar(u"new é"_q)).bytes == updated.bytes);
+	CHECK(EditSettingScalar(updated.bytes, map.revision, title, std::nullopt).status
+		== SettingsEditStatus::StaleRevision);
+	const auto removed = revise(original, title, std::nullopt);
+	expected = original;
+	expected.replace("title = 'old', ", "");
+	CHECK(removed.ok() && removed.bytes == expected);
+	CHECK(revise(original, { u"version"_q }, SettingScalar(int64(2))).bytes == original);
+	const auto inserted = revise(original,
+		{ u"peek"_q, u"ready_timeout_seconds"_q }, SettingScalar(int64(301)));
+	CHECK(inserted.ok() && inserted.bytes.endsWith("tap = '2m'\r\nready_timeout_seconds = 301"));
+	for (const auto broken : { QByteArray("x = ["), QByteArray("x = 1\nx = 2"),
+			QByteArray("x.y = 1\nx = 2"), QByteArray("# \xff") }) {
+		const auto edit = revise(broken, { u"version"_q }, SettingScalar(int64(2)));
+		CHECK(edit.status == SettingsEditStatus::InvalidSource && edit.bytes == broken);
+	}
+	const auto dotted = QByteArray("peek . tap = '2m' # remove\nx = nan");
+	const auto reset = revise(dotted, { u"peek"_q, u"tap"_q }, std::nullopt);
+	CHECK(reset.ok() && reset.bytes == "x = nan");
+	const auto aot = QByteArray("[[schedule.rulesets]]\nname = 'A'\n"
+		"[[schedule.rulesets.rules]]\nfrom = '09:00'\nto = '10:00'\npreset = 'normal'");
+	const auto field = SettingAddress{ u"schedule"_q, u"rulesets"_q, size_t(0),
+		u"rules"_q, size_t(0), u"enabled_p"_q };
+	const auto rule = revise(aot, field, SettingScalar(false));
+	CHECK(rule.ok() && rule.bytes.endsWith("preset = 'normal'\nenabled_p = false"));
+	CHECK(revise(rule.bytes, field, std::nullopt).bytes == aot);
+	const auto inlineDotted = QByteArray("media_reply = { private.voice = 'own', other = true }");
+	const auto voice = SettingAddress{ u"media_reply"_q, u"private"_q, u"voice"_q };
+	CHECK(revise(inlineDotted, voice, std::nullopt).bytes == "media_reply = { other = true }");
+	CHECK(revise(QByteArray("peek = {}"), { u"peek"_q, u"tap"_q },
+		SettingScalar(u"2m"_q)).bytes == "peek = {tap = \"2m\"}");
+	CHECK(revise(QByteArray(), { u"version"_q }, SettingScalar(int64(2))).bytes == "version = 2");
+}
 } // namespace
 
 int main() {
 	TestRegistry();
 	TestLayerTrace();
+	TestScalarEdits();
 	std::cout << checks << " checks, " << failures << " failures\n";
 	return failures ? 1 : 0;
 }
