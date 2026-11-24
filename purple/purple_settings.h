@@ -112,6 +112,9 @@ struct SettingRead {
 	QString sourcePath;
 	int line = 0;
 	int column = 0;
+	// Resolved fields whose model has no raw ordinal (mixed entries and views).
+	QVariant effective;
+	QString consumer;
 };
 
 // Peer ids exactly as written in the file. Turning these into tdesktop PeerIds

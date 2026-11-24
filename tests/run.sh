@@ -51,6 +51,28 @@ else
     exit 1
 fi
 
+# Reader dispatch uses generated IDs. Refuse common forms of accidental direct
+# table access outside the adapter and the independent layering implementation.
+awk '
+    /^class SettingsReader / { adapter = 1 }
+    adapter && /^};/ { adapter = 0; readers = 1; next }
+    /^} \/\/ namespace/ { readers = 0 }
+    /^\[\[nodiscard\]\] ParseResult ReadSettingsTree\(/ { readers = 1 }
+    /^ParseResult ParseSettingsImpl\(/ { readers = 0 }
+    readers && $0 !~ /^[[:space:]]*\/\// {
+        code = $0
+        gsub(/_?root\.(get|entries)\(/, "schema_read(", code)
+        if (code ~ /(\.|->)get_as[<(]/ ||
+            code ~ /(\.|->)get\([[:space:]]*[^[:space:])]/ ||
+            code ~ /\[[[:space:]]*"/ ||
+            code ~ /for[[:space:]]*\(.*\].*:[[:space:]]*\*?[[:alnum:]_]*[Tt]able[[:space:]]*\)/) {
+            print FILENAME ":" FNR ": use a registered settings read" > "/dev/stderr"
+            failed = 1
+        }
+    }
+    END { exit failed }
+' "$RepoPath/purple/purple_settings.cpp"
+
 Sources=(
     purple/purple_sync_auto.cpp
     purple/purple_sync_auto_state.cpp

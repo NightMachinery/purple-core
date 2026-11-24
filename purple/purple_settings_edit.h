@@ -84,4 +84,69 @@ struct SettingsEditResult {
 	const SettingAddress &address,
 	const std::optional<SettingScalar> &value);
 
+enum class SettingsCollectionOp {
+	Insert,
+	Replace,
+	Erase,
+	Duplicate,
+	Move,
+	Rename,
+};
+
+using SettingsArrayValue = std::variant<bool, int64, QString, QByteArray>;
+
+struct SettingsArrayEdit {
+	SettingsCollectionOp operation;
+	size_t index = 0;
+	// Final ordinal for Move, insertion ordinal for Duplicate.
+	size_t destination = 0;
+	// Insert/Replace only. QByteArray is one raw TOML value.
+	SettingsArrayValue value = false;
+	// A new unique name for a duplicate view or schedule ruleset.
+	std::optional<QString> duplicateName;
+};
+
+[[nodiscard]] SettingsEditResult EditSettingArray(
+	const QByteArray &current,
+	const QByteArray &expectedRevision,
+	const SettingAddress &array,
+	const SettingsArrayEdit &edit);
+
+struct SettingsObjectEdit {
+	SettingsCollectionOp operation;
+	// Required for Rename/Duplicate. Insert uses the last key of the address.
+	QString name;
+	// Final ordinal for Move.
+	size_t destination = 0;
+	// One inline-table literal for Insert.
+	QByteArray value = "{}";
+};
+
+[[nodiscard]] SettingsEditResult EditSettingObject(
+	const QByteArray &current,
+	const QByteArray &expectedRevision,
+	const SettingAddress &object,
+	const SettingsObjectEdit &edit);
+
+// Update the editable membership order, seeding a new own-file override
+// from the selected inherited file when supplied. The caller owns route and
+// dependency admission. An empty order keeps an explicit empty override.
+[[nodiscard]] SettingsEditResult EditSettingListMembers(
+	const QByteArray &current,
+	const QByteArray &expectedRevision,
+	const QString &list,
+	const std::vector<PeerIdValue> &members,
+	const std::optional<QByteArray> &inherited = std::nullopt);
+
+struct SettingsEdit {
+	SettingAddress address;
+	std::variant<std::optional<SettingScalar>, SettingsArrayEdit, SettingsObjectEdit> operation;
+};
+
+// Every address is relative to the candidate after the preceding operations.
+[[nodiscard]] SettingsEditResult ApplySettingsEdits(
+	const QByteArray &current,
+	const QByteArray &expectedRevision,
+	const std::vector<SettingsEdit> &edits);
+
 } // namespace Purple

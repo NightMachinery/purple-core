@@ -75,6 +75,32 @@ days = ["sat"]
 		const auto descriptor = FindSettingDescriptor(read.address);
 		CHECK(descriptor && descriptor->id == read.id);
 	}
+	// Match every registered path variant against actual reader traffic.
+	// A shared key name in another reader must never satisfy this check.
+	for (size_t i = 0; i < size_t(SettingId::Count); ++i) {
+		const auto &descriptor = DescribeSetting(SettingId(i));
+		if (descriptor.codec == SettingCodec::Future) continue;
+		const auto patterns = QString::fromLatin1(descriptor.patterns.data(),
+			qsizetype(descriptor.patterns.size())).split('|');
+		for (const auto &pattern : patterns) {
+			const auto parts = pattern.split('.');
+			const auto covers = [&](const SettingRead &read) {
+				if (read.id != descriptor.id || qsizetype(read.address.size()) != parts.size()) {
+					return false;
+				}
+				for (qsizetype j = 0; j != parts.size(); ++j) {
+					const auto key = std::get_if<QString>(&read.address[size_t(j)]);
+					if (key ? (parts[j] != "*" && parts[j] != *key) : parts[j] != "[]") {
+						return false;
+					}
+				}
+				return true;
+			};
+			const auto covered = std::any_of(traced.reads.begin(), traced.reads.end(), covers);
+			if (!covered) std::cerr << "Uncovered settings reader path " << pattern.toStdString() << '\n';
+			CHECK(covered);
+		}
+	}
 	const auto observed = [&](SettingId id, SettingAddress address) {
 		return std::any_of(traced.reads.begin(), traced.reads.end(),
 			[&](const auto &read) {
@@ -91,6 +117,10 @@ days = ["sat"]
 	CHECK(observed(SettingId::Headset, headset));
 	CHECK(observed(SettingId::MediaPeers, peers));
 	CHECK(observed(SettingId::FolderNotify, folderNotify));
+	CHECK(std::any_of(traced.reads.begin(), traced.reads.end(), [&](const SettingRead &read) {
+		return read.id == SettingId::FolderNotify && read.address == folderNotify
+			&& read.effective == QVariant(false) && !read.consumer.isEmpty();
+	}));
 	CHECK(observed(SettingId::RuleDays, nestedDays));
 	CHECK(EffectiveSettingValue(traced.settings, headset) == QVariant(false));
 	CHECK(EffectiveSettingValue(traced.settings, nestedDays).toStringList().size() == 1);
@@ -193,12 +223,175 @@ void TestScalarEdits() {
 		SettingScalar(u"2m"_q)).bytes == "peek = {tap = \"2m\"}");
 	CHECK(revise(QByteArray(), { u"version"_q }, SettingScalar(int64(2))).bytes == "version = 2");
 }
+void TestOrderedEdits() {
+	using Op = SettingsCollectionOp;
+	const auto members = SettingAddress{ u"lists"_q, u"a.b"_q, u"members"_q };
+	const auto editArray = [](const QByteArray &bytes, const SettingAddress &address,
+			const SettingsArrayEdit &edit) {
+		return EditSettingArray(bytes, MapSettingsSource(bytes).revision, address, edit);
+	};
+	const auto empty = QByteArray("[lists.'a.b']\n# keep\n");
+	const auto forked = editArray(empty, members, { Op::Insert, 0, 0, int64(19) });
+	CHECK(forked.ok() && forked.bytes.startsWith("[lists.'a.b']\nmembers = [19]\n"));
+	CHECK(EditSettingScalar(forked.bytes, MapSettingsSource(forked.bytes).revision,
+		members, std::nullopt).bytes == empty);
+	const auto array = QByteArray(
+		"lists.'a.b'.members = [\r\n"
+		"  17,  # first\r\n"
+		"  # anchored\r\n"
+		"  0x22, # second\r\n"
+		"  5 # third\r\n"
+		"] # array");
+	const auto moved = editArray(array, members, { Op::Move, 0, 2 });
+	CHECK(moved.ok() && moved.bytes.contains("0x22, # second\r\n  # anchored\r\n  5, # third\r\n  17  # first"));
+	CHECK(editArray(moved.bytes, members, { Op::Move, 2, 0 }).bytes == array);
+	const auto removed = editArray(array, members, { Op::Erase, 1 });
+	CHECK(removed.ok() && removed.bytes.contains("# anchored\r\n  5 # third"));
+	CHECK(!removed.bytes.contains("# second"));
+	const auto copied = editArray(array, members, { Op::Duplicate, 1, 0 });
+	CHECK(copied.ok() && copied.bytes.count("0x22, # second") == 2);
+	const auto appended = editArray(array, members, { Op::Insert, 3, 0, int64(7) });
+	CHECK(appended.ok() && appended.bytes.contains("5, # third\r\n  7\r\n] # array"));
+	const auto mixed = QByteArray("presets.x.list_order = ['*a', {list = 'a', extra = {a=1}}]");
+	const auto order = SettingAddress{ u"presets"_q, u"x"_q, u"list_order"_q };
+	const auto duplicated = editArray(mixed, order, { Op::Duplicate, 1, 1 });
+	CHECK(duplicated.ok() && duplicated.bytes.count("extra = {a=1}") == 2);
+	CHECK(editArray(mixed, order, { Op::Replace, 0, 0, QString(u"*b"_q) })
+		.bytes.contains("['*b', {list = 'a', extra = {a=1}}]"));
+	const auto rejected = editArray(mixed, order, { Op::Insert, 0, 0,
+		QByteArray("'\x2a" "a'\nunknown = true") });
+	CHECK(!rejected.ok() && rejected.bytes == mixed);
+}
+
+void TestBulkAndReferences() {
+	using Op = SettingsCollectionOp;
+	const auto global = QByteArray(
+		"[lists.friends]\n"
+		"title = 'Friends'\n"
+		"members = [\n"
+		"  17, # original A\n"
+		"  22, # original B\n"
+		"]\n"
+		"[[presets.work.list_order]]\n"
+		"list = 'friends'\n"
+		"unknown = 'keep'\n"
+		"[list_sets.a]\n"
+		"list_order = ['*b', {list = 'friends'}]\n");
+	const auto own = QByteArray("# own fixture\n");
+	const auto at = SettingAddress{ u"lists"_q, u"friends"_q, u"members"_q };
+	const auto name = SettingAddress{ u"lists"_q, u"friends"_q };
+	const auto entry = SettingAddress{
+		u"presets"_q, u"work"_q, u"list_order"_q, size_t(0), u"list"_q };
+	const auto moved = EditSettingListMembers(own, MapSettingsSource(own).revision,
+		u"friends"_q, { 22, 17, 3 }, global);
+	CHECK(moved.ok());
+	CHECK(moved.bytes.contains("22, # original B\n  17, # original A\n  3,"));
+	CHECK(moved.bytes.contains("# own fixture"));
+	CHECK(!moved.bytes.contains("title"));
+	const auto reset = EditSettingScalar(moved.bytes, MapSettingsSource(moved.bytes).revision,
+		at, std::nullopt);
+	CHECK(reset.ok() && reset.bytes == own);
+	const auto empty = EditSettingListMembers(own, MapSettingsSource(own).revision,
+		u"friends"_q, {}, global);
+	CHECK(empty.ok() && empty.bytes.contains("members = [\n]"));
+	const auto grouped = ApplySettingsEdits(global, MapSettingsSource(global).revision, {
+		{ name, SettingsObjectEdit{ Op::Rename, u"team"_q } },
+		{ entry, std::optional<SettingScalar>(SettingScalar(u"team"_q)) },
+		{ { u"list_sets"_q, u"a"_q, u"list_order"_q, size_t(1), u"list"_q },
+			std::optional<SettingScalar>(SettingScalar(u"team"_q)) },
+	});
+	CHECK(grouped.ok() && grouped.bytes.contains("[lists.team]"));
+	CHECK(grouped.bytes.contains("list = 'team'\nunknown = 'keep'"));
+	CHECK(grouped.bytes.contains("['*b', {list = 'team'}]"));
+	CHECK(!ApplySettingsEdits("x = [", MapSettingsSource("x = [").revision, {}).ok());
+}
+
+void TestObjectEdits() {
+	using Op = SettingsCollectionOp;
+	const auto input = QByteArray(
+		"[lists.'a.b'] # first\n"
+		"title = 'A'\n"
+		"# independent\n"
+		"[unknown]\n"
+		"name = 1\n"
+		"[lists.'a.b'.extra]\n"
+		"keep = [1, { x = true }]\n"
+		"[lists.c] # second\n"
+		"title = 'C'\n");
+	const auto a = SettingAddress{ u"lists"_q, u"a.b"_q };
+	const auto editObject = [](const QByteArray &bytes, const SettingAddress &address,
+			const SettingsObjectEdit &edit) {
+		return EditSettingObject(bytes, MapSettingsSource(bytes).revision, address, edit);
+	};
+	const auto renamed = editObject(input, a, { Op::Rename, u"new.name"_q });
+	CHECK(renamed.ok() && renamed.bytes.contains("[lists.'new.name'.extra]"));
+	CHECK(renamed.bytes.contains("# independent\n[unknown]\nname = 1"));
+	const auto copied = editObject(input, a, { Op::Duplicate, u"copy.name"_q });
+	CHECK(copied.ok() && copied.bytes.contains("[lists.'copy.name'] # first"));
+	CHECK(copied.bytes.contains("[lists.'copy.name'.extra]\nkeep = [1, { x = true }]"));
+	CHECK(copied.bytes.count("# independent") == 1);
+	const auto moved = editObject(input, a, { Op::Move, {}, 1 });
+	CHECK(moved.ok() && moved.bytes.indexOf("[lists.c]") < moved.bytes.indexOf("[lists.'a.b']"));
+	CHECK(moved.bytes.contains("# independent\n[unknown]\nname = 1"));
+	const auto deleted = editObject(input, a, { Op::Erase });
+	CHECK(deleted.ok() && deleted.bytes == "# independent\n[unknown]\nname = 1\n[lists.c] # second\ntitle = 'C'\n");
+	const auto inlineInput = QByteArray("lists = { 'a.b' = {title = 'A', extra = 1}, c = {} }");
+	CHECK(editObject(inlineInput, a, { Op::Rename, u"new.name"_q }).bytes
+		== "lists = { 'new.name' = {title = 'A', extra = 1}, c = {} }");
+	const auto dotted = QByteArray("lists.'a.b'.title = 'A'\nlists.'a.b'.extra = true");
+	CHECK(editObject(dotted, a, { Op::Erase }).bytes.isEmpty());
+	const auto exists = editObject(input, a, { Op::Duplicate, u"c"_q });
+	CHECK(!exists.ok() && exists.bytes == input);
+}
+
+void TestArrayTables() {
+	using Op = SettingsCollectionOp;
+	const auto input = QByteArray(
+		"[[schedule.rulesets]] # first\n"
+		"name = 'First'\n"
+		"[unknown]\n"
+		"x = 1\n"
+		"[[schedule.rulesets.rules]] # child\n"
+		"from = '09:00'\n"
+		"to = '10:00'\n"
+		"preset = 'normal'\n"
+		"[[schedule.rulesets]] # second\n"
+		"name = 'Second'\n"
+		"unknown = {keep = true}");
+	const auto rulesets = SettingAddress{ u"schedule"_q, u"rulesets"_q };
+	const auto edit = [&](const QByteArray &bytes, const SettingsArrayEdit &op) {
+		return EditSettingArray(bytes, MapSettingsSource(bytes).revision, rulesets, op);
+	};
+	const auto moved = edit(input, { Op::Move, 0, 1 });
+	CHECK(moved.ok() && moved.bytes.indexOf("name = 'Second'") < moved.bytes.indexOf("name = 'First'"));
+	CHECK(moved.bytes.endsWith("preset = 'normal'"));
+	CHECK(moved.bytes.contains("[unknown]\nx = 1"));
+	const auto copied = edit(input, { Op::Duplicate, 0, 1, false, u"Copy"_q });
+	CHECK(copied.ok() && copied.bytes.contains("name = 'Copy'"));
+	CHECK(copied.bytes.count("[[schedule.rulesets.rules]] # child") == 2);
+	const auto inserted = edit(input, { Op::Insert, 1, 0, QByteArray("{name = 'Third', extra = [8]}") });
+	CHECK(inserted.ok() && inserted.bytes.contains("name = 'Third'\nextra = [8]"));
+	const auto only = QByteArray("[[schedule.rulesets]]\nname = 'Only'");
+	const auto removed = edit(only, { Op::Erase, 0 });
+	CHECK(removed.ok() && removed.bytes == "schedule.rulesets = []");
+	CHECK(EditSettingScalar(only, MapSettingsSource(only).revision,
+		rulesets, std::nullopt).bytes.isEmpty());
+	const auto group = ApplySettingsEdits(input, MapSettingsSource(input).revision, {
+		{ rulesets, SettingsArrayEdit{ Op::Move, 0, 1 } },
+		{ { u"not_registered"_q }, std::optional<SettingScalar>(SettingScalar(false)) },
+	});
+	CHECK(!group.ok() && group.bytes == input);
+}
 } // namespace
 
 int main() {
 	TestRegistry();
 	TestLayerTrace();
 	TestScalarEdits();
+	TestOrderedEdits();
+	TestObjectEdits();
+	TestBulkAndReferences();
+	TestArrayTables();
 	std::cout << checks << " checks, " << failures << " failures\n";
 	return failures ? 1 : 0;
 }

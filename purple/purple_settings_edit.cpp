@@ -13,6 +13,7 @@ option) any later version.
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 #define TOML_EXCEPTIONS 0
 #include <toml.hpp>
@@ -283,9 +284,18 @@ private:
 			if (at >= bytes.size() || bytes[at] != '.') break;
 			at = hspace(at + 1);
 		}
-		const auto decoded = SettingsTablePath(QString::fromUtf8(Slice(bytes, { begin, result.end })));
-		if (!decoded || decoded->size() != result.tokens.size()) return std::nullopt;
-		result.decoded = *decoded;
+		// Decode with the same grammar as the file, including escaped key
+		// characters and a literal U+FEFF at the beginning of a quoted name.
+		const auto parsed = toml::parse(View("[" + Slice(bytes, { begin, result.end }) + "]"));
+		if (!parsed) return std::nullopt;
+		auto table = &parsed.table();
+		while (table->size() == 1) {
+			const auto &[key, value] = *table->begin();
+			result.decoded.push_back(Text(key.str()));
+			table = value.as_table();
+			if (!table) return std::nullopt;
+		}
+		if (!table->empty() || result.decoded.size() != result.tokens.size()) return std::nullopt;
 		return result;
 	}
 
@@ -722,6 +732,9 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 	return Quote(std::get<QString>(value), style);
 }
 
+[[nodiscard]] SettingsEditResult ResetArrayTables(
+	const Document &document, const SettingAddress &address);
+
 } // namespace
 
 SettingsSourceMap MapSettingsSource(const QByteArray &bytes) {
@@ -779,6 +792,10 @@ SettingsEditResult EditSettingScalar(
 		}
 		if (!previous) return { current, Status::Unchanged, address, {} };
 		if (!assignment) {
+			if (descriptor->codec == SettingCodec::Array && previous->node->is_array()
+				&& ArrayOfTables(*previous->node->as_array())) {
+				return ResetArrayTables(document, address);
+			}
 			return Fail(document, address, Status::Unsupported, u"The assignment is not a single source span."_q);
 		}
 		EraseAssignment(expected, address, assignment->container);
@@ -814,6 +831,985 @@ SettingsEditResult EditSettingScalar(
 		return Fail(document, address, Status::Unsupported, u"No proven assignment position for this path."_q);
 	}
 	return Verify(document, address, expected, { *patch });
+}
+
+namespace {
+
+[[nodiscard]] std::optional<SettingsEditResult> CheckEdit(
+		const Document &document,
+		const QByteArray &revision,
+		const SettingAddress &address) {
+	if (Revision(document.bytes) != revision) {
+		return Fail(document, address, Status::StaleRevision, u"The settings bytes changed after review."_q);
+	}
+	if (!document.error.isEmpty()) {
+		return Fail(document, address, document.unsupported ? Status::Unsupported : Status::InvalidSource,
+			document.error);
+	}
+	return std::nullopt;
+}
+
+using Op = SettingsCollectionOp;
+
+[[nodiscard]] QByteArray ValueSpelling(
+		const SettingsArrayValue &value,
+		const QByteArray &style) {
+	return std::visit([&](const auto &item) {
+		using T = std::decay_t<decltype(item)>;
+		if constexpr (std::is_same_v<T, QByteArray>) {
+			return item.trimmed();
+		} else {
+			return SpellScalar(SettingScalar(item), style);
+		}
+	}, value);
+}
+
+// Accept exactly one token. Leading/trailing comments or another assignment
+// would allow the fragment to capture bytes beyond the edited slot.
+struct Fragment {
+	explicit Fragment(const QByteArray &token)
+	: bytes("value = " + token), document(bytes) {
+		if (document.error.isEmpty()) {
+			const auto info = document.find({ u"value"_q });
+			if (info && info->token == Range{ 8, bytes.size() }) node = info->node;
+		}
+	}
+	QByteArray bytes;
+	Document document;
+	const toml::node *node = nullptr;
+};
+
+[[nodiscard]] bool ArrayValueAllowed(SettingId id, const toml::node &node) {
+	const auto string = node.as_string();
+	const auto text = string ? Text(string->get()) : QString();
+	switch (id) {
+	case SettingId::Members:
+	case SettingId::PresetPins:
+	case SettingId::ViewPins: return node.is_integer();
+	case SettingId::Kinds: return string && bool(ParseChatKind(text));
+	case SettingId::RuleDays: return string && bool(ParseWeekday(text));
+	case SettingId::MediaPeers: {
+		const auto peer = ParsePeerToken(text);
+		return peer && peer->kind != PeerTokenKind::Self;
+	}
+	case SettingId::PreviewAlways: {
+		if (!string) return false;
+		const auto settings = ParseSettings(u"notifications.preview_always = [%1]"_q.arg(
+			Text(Quote(text).toStdString())), {});
+		return settings.ok() && settings.warnings.empty();
+	}
+	case SettingId::ListSetOrder:
+	case SettingId::PresetListOrder:
+	case SettingId::ViewListOrder:
+	case SettingId::FolderSetOrder:
+	case SettingId::PresetFolders:
+		return (string && bool(SpreadReference(text))) || node.is_table();
+	case SettingId::Views:
+	case SettingId::FlatRules:
+	case SettingId::Rulesets:
+	case SettingId::NestedRules:
+	case SettingId::Budgets: return node.is_table();
+	default: return false;
+	}
+}
+
+struct ArraySlot {
+	Range value;
+	qsizetype comma = -1;
+	Range comment;
+	qsizetype lineBegin = 0;
+	qsizetype next = 0;
+	bool ownLine = false;
+};
+
+[[nodiscard]] qsizetype BeginningOfLine(const Document &document, qsizetype offset) {
+	const auto previous = offset ? document.bytes.lastIndexOf('\n', offset - 1) : -1;
+	return std::max(previous + 1, document.bom());
+}
+
+[[nodiscard]] std::optional<std::vector<ArraySlot>> ArraySlots(
+		const Document &document,
+		const SettingAddress &address,
+		Range token,
+		size_t size) {
+	auto positions = std::vector<ArraySlot>();
+	const auto close = token.end - 1;
+	if (document.bytes[token.begin] != '[' || document.bytes[close] != ']') return std::nullopt;
+	for (size_t i = 0; i != size; ++i) {
+		auto item = address;
+		item.emplace_back(i);
+		const auto location = document.find(item);
+		if (!location || !location->token) return std::nullopt;
+		const auto body = *location->token;
+		if (body.begin <= token.begin || body.end > close) return std::nullopt;
+		const auto after = document.hspace(body.end);
+		const auto hasComma = after < close && document.bytes[after] == ',';
+		const auto suffix = hasComma ? after + 1 : body.end;
+		const auto mark = document.hspace(suffix);
+		auto comment = Range{ suffix, suffix };
+		if (mark < close && document.bytes[mark] == '#') {
+			auto end = document.lineEnd(mark);
+			if (end > close) return std::nullopt;
+			while (end > mark && (Horizontal(document.bytes[end - 1])
+				|| document.bytes[end - 1] == '\n' || document.bytes[end - 1] == '\r')) --end;
+			comment.end = end;
+		}
+		auto next = close;
+		if (i + 1 < size) {
+			item.back() = i + 1;
+			const auto upcoming = document.find(item);
+			if (!upcoming || !upcoming->token) return std::nullopt;
+			next = upcoming->token->begin;
+			if (!hasComma || after >= next) return std::nullopt;
+		} else if (!hasComma && document.trivia(body.end) != close) {
+			// A comma that starts a later line needs its own ownership proof.
+			return std::nullopt;
+		}
+		const auto lineBegin = BeginningOfLine(document, body.begin);
+		const auto ownLine = document.hspace(lineBegin) == body.begin
+			&& document.lineEnd(body.end) <= next;
+		positions.push_back({ body, hasComma ? after : -1, comment, lineBegin, next, ownLine });
+	}
+	return positions;
+}
+
+[[nodiscard]] bool CommentFits(const Document &document, const ArraySlot &slot) {
+	const auto newline = document.bytes.indexOf('\n', slot.comment.begin);
+	return newline >= 0 && newline < slot.next;
+}
+
+[[nodiscard]] std::vector<Patch> RemoveArraySlot(
+		const Document &document,
+		const std::vector<ArraySlot> &positions,
+		size_t index) {
+	const auto &slot = positions[index];
+	const auto before = index ? positions[index - 1].comma : -1;
+	if (slot.ownLine) {
+		auto patches = std::vector<Patch>{{ { slot.lineBegin, document.lineEnd(slot.value.end) }, {} }};
+		if (slot.comma < 0 && before >= 0) patches.push_back({ { before, before + 1 }, {} });
+		return patches;
+	}
+	if (slot.comma >= 0) {
+		const auto end = document.hspace(std::max(slot.comma + 1, slot.comment.end));
+		return { { { slot.value.begin, end }, {} } };
+	}
+	if (before >= 0 && document.hspace(before + 1) == slot.value.begin) {
+		return { { { before, std::max(slot.value.end, slot.comment.end) }, {} } };
+	}
+	auto patches = std::vector<Patch>{ { { slot.value.begin,
+		std::max(slot.value.end, slot.comment.end) }, {} } };
+	if (before >= 0) patches.push_back({ { before, before + 1 }, {} });
+	return patches;
+}
+
+[[nodiscard]] std::optional<std::vector<Patch>> InsertArraySlot(
+		const Document &document,
+		const std::vector<ArraySlot> &positions,
+		Range array,
+		size_t index,
+		const QByteArray &value,
+		const QByteArray &comment) {
+	const auto close = array.end - 1;
+	const auto closeLine = BeginningOfLine(document, close);
+	if (index < positions.size()) {
+		const auto &slot = positions[index];
+		if (document.hspace(slot.lineBegin) == slot.value.begin) {
+			const auto indent = Slice(document.bytes, { slot.lineBegin, slot.value.begin });
+			return std::vector<Patch>{ { { slot.lineBegin, slot.lineBegin },
+				indent + value + "," + comment + document.eol(slot.lineBegin) } };
+		}
+		if (!comment.isEmpty()) return std::nullopt;
+		return std::vector<Patch>{ { { slot.value.begin, slot.value.begin }, value + ", " } };
+	}
+	if (closeLine > array.begin && document.hspace(closeLine) == close) {
+		const auto last = positions.empty() ? nullptr : &positions.back();
+		const auto indent = last && document.hspace(last->lineBegin) == last->value.begin
+			? Slice(document.bytes, { last->lineBegin, last->value.begin })
+			: Slice(document.bytes, { closeLine, close }) + "  ";
+		auto patches = std::vector<Patch>();
+		if (last && last->comma < 0) {
+			patches.push_back({ { last->value.end, last->value.end }, "," });
+		}
+		patches.push_back({ { closeLine, closeLine },
+			indent + value + (last && last->comma >= 0 ? "," : "")
+				+ comment + document.eol(closeLine) });
+		return patches;
+	}
+	if (!comment.isEmpty()) return std::nullopt;
+	if (positions.empty()) return std::vector<Patch>{ { { close, close }, value } };
+	const auto &last = positions.back();
+	if (last.comma >= 0) {
+		const auto at = last.comma + 1;
+		return std::vector<Patch>{ { { at, at }, " " + value + "," } };
+	}
+	const auto at = last.value.end;
+	return std::vector<Patch>{ { { at, at }, ", " + value } };
+}
+
+[[nodiscard]] std::vector<size_t> MoveOrder(size_t size, size_t from, size_t to) {
+	auto result = std::vector<size_t>();
+	for (size_t i = 0; i != size; ++i) if (i != from) result.push_back(i);
+	result.insert(result.begin() + to, from);
+	return result;
+}
+
+void MoveArrayValue(toml::array &array, size_t from, size_t to) {
+	auto copy = toml::array();
+	copy.push_back(*array.get(from));
+	array.erase(array.cbegin() + from);
+	array.insert(array.cbegin() + to, *copy.get(0));
+}
+
+[[nodiscard]] bool UniqueRecordName(
+		const toml::array &array,
+		SettingId id,
+		const QString &name) {
+	if (name.trimmed().isEmpty() || !name.isValidUtf16()) return false;
+	for (const auto &node : array) {
+		const auto record = node.as_table();
+		const auto key = record ? record->get_as<std::string>("name") : nullptr;
+		if (key) {
+			const auto text = Text(key->get());
+			if (!(id == SettingId::Rulesets ? text.trimmed() : text)
+					.compare(id == SettingId::Rulesets ? name.trimmed() : name, Qt::CaseInsensitive)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+[[nodiscard]] bool NeedsRecordName(SettingId id) {
+	return id == SettingId::Views || id == SettingId::Rulesets;
+}
+
+[[nodiscard]] std::optional<QByteArray> CloneInlineRecord(
+		const QByteArray &original,
+		const QString &name) {
+	const auto fragment = Fragment(original);
+	if (!fragment.node || !fragment.node->is_table()) return std::nullopt;
+	const auto &doc = fragment.document;
+	const auto parent = SettingAddress{ u"value"_q };
+	auto target = parent;
+	target.emplace_back(u"name"_q);
+	auto text = fragment.bytes;
+	if (const auto location = doc.find(target)) {
+		if (!location->token || !location->node->is_string()) return std::nullopt;
+		const auto [begin, end] = *location->token;
+		text.replace(begin, end - begin, Quote(name, Slice(text, *location->token)));
+	} else {
+		const auto patch = InsertAssignment(doc, parent, "name = " + Quote(name));
+		if (!patch) return std::nullopt;
+		text.insert(patch->range.begin, patch->text);
+	}
+	return text.mid(8);
+}
+
+[[nodiscard]] SettingsEditResult EditInlineArray(
+		const Document &doc,
+		const SettingAddress &address,
+		const SettingDescriptor &descriptor,
+		const SettingsArrayEdit &edit,
+		const LocatedNode &location,
+		const toml::array &original) {
+	const auto positions = ArraySlots(doc, address, *location.token, original.size());
+	if (!positions) {
+		return Fail(doc, address, Status::Unsupported, u"Array delimiters or comment ownership could not be proved."_q);
+	}
+	auto expected = toml::table(doc.tree);
+	auto &array = *Find(expected, address)->as_array();
+	const auto index = edit.index;
+	if (edit.operation == Op::Move) {
+		const auto order = MoveOrder(array.size(), index, edit.destination);
+		auto patches = std::vector<Patch>();
+		for (size_t i = 0; i != order.size(); ++i) {
+			if (order[i] == i) continue;
+			const auto &from = (*positions)[order[i]];
+			const auto &to = (*positions)[i];
+			const auto comment = Slice(doc.bytes, from.comment);
+			if (!comment.isEmpty() && !CommentFits(doc, to)) {
+				return Fail(doc, address, Status::Unsupported,
+					u"Moving this line comment would consume another token."_q);
+			}
+			patches.push_back({ to.value, Slice(doc.bytes, from.value) });
+			patches.push_back({ to.comment, comment });
+		}
+		MoveArrayValue(array, index, edit.destination);
+		return Verify(doc, address, expected, std::move(patches));
+	}
+	if (edit.operation == Op::Erase) {
+		array.erase(array.cbegin() + index);
+		return Verify(doc, address, expected, RemoveArraySlot(doc, *positions, index));
+	}
+	const auto replacing = edit.operation == Op::Replace;
+	const auto duplicating = edit.operation == Op::Duplicate;
+	auto spelling = duplicating ? Slice(doc.bytes, (*positions)[index].value)
+		: ValueSpelling(edit.value, replacing ? Slice(doc.bytes, (*positions)[index].value) : QByteArray());
+	if (duplicating && NeedsRecordName(descriptor.id)) {
+		const auto renamed = CloneInlineRecord(spelling, *edit.duplicateName);
+		if (!renamed) return Fail(doc, address, Status::Unsupported, u"The record name has no proven edit span."_q);
+		spelling = *renamed;
+	}
+	const auto fragment = Fragment(spelling);
+	if (!fragment.node || (!duplicating && !ArrayValueAllowed(descriptor.id, *fragment.node))) {
+		return Fail(doc, address, Status::InvalidValue, u"Expected one TOML value accepted by this array."_q);
+	}
+	if (replacing) {
+		if (SameNode(*array.get(index), *fragment.node)) {
+			return { doc.bytes, Status::Unchanged, address, {} };
+		}
+		array.replace(array.cbegin() + index, *fragment.node);
+		return Verify(doc, address, expected, { { (*positions)[index].value, spelling } });
+	}
+	const auto at = duplicating ? edit.destination : index;
+	const auto comment = duplicating ? Slice(doc.bytes, (*positions)[index].comment) : QByteArray();
+	const auto patches = InsertArraySlot(doc, *positions, *location.token, at, spelling, comment);
+	if (!patches) {
+		return Fail(doc, address, Status::Unsupported, u"No proven insertion slot for this item and its comment."_q);
+	}
+	array.insert(array.cbegin() + at, *fragment.node);
+	return Verify(doc, address, expected, *patches);
+}
+
+} // namespace
+
+namespace {
+
+using Statements = std::vector<const Statement*>;
+
+[[nodiscard]] Statements OwnedStatements(const Document &doc, const SettingAddress &address) {
+	auto result = Statements();
+	for (const auto &statement : doc.statements) {
+		if (StartsWith(statement.address, address)) result.push_back(&statement);
+	}
+	return result;
+}
+
+[[nodiscard]] std::vector<Patch> RemoveStatements(
+		const Document &doc, const Statements &owned, bool trimTail = true) {
+	auto patches = std::vector<Patch>();
+	for (const auto *entry : owned) {
+		if (!patches.empty() && patches.back().range.end == entry->line.begin) {
+			patches.back().range.end = entry->line.end;
+		} else {
+			patches.push_back({ entry->line, {} });
+		}
+	}
+	if (trimTail && !patches.empty()) patches.back().range = RemoveLine(doc, patches.back().range);
+	return patches;
+}
+
+SettingsEditResult ResetArrayTables(const Document &doc, const SettingAddress &address) {
+	const auto owned = OwnedStatements(doc, address);
+	if (owned.empty()) {
+		return Fail(doc, address, Status::Unsupported, u"The array has no proven group of statements."_q);
+	}
+	auto expected = toml::table(doc.tree);
+	EraseAssignment(expected, address, PhysicalParent(doc, address));
+	return Verify(doc, address, expected, RemoveStatements(doc, owned));
+}
+
+[[nodiscard]] QByteArray FitStatement(
+		const Document &doc, Range slot, QByteArray text) {
+	if (text.isEmpty()) return text;
+	if (slot.end == doc.bytes.size() && !doc.bytes.endsWith('\n')) {
+		if (text.endsWith("\r\n")) text.chop(2);
+		else if (text.endsWith('\n')) text.chop(1);
+	} else if (!text.endsWith('\n')) {
+		text.append(doc.eol(slot.begin));
+	}
+	return text;
+}
+
+[[nodiscard]] std::vector<Patch> PermuteStatements(
+		const Document &doc,
+		const std::vector<Statements> &groups,
+		const std::vector<size_t> &order) {
+	auto patches = std::vector<Patch>();
+	for (size_t i = 0; i != groups.size(); ++i) {
+		if (order[i] == i) continue;
+		const auto &old = groups[i];
+		const auto &incoming = groups[order[i]];
+		for (size_t j = 0; j != old.size(); ++j) {
+			const auto range = old[j]->line;
+			auto text = QByteArray();
+			const auto limit = (j + 1 == old.size()) ? incoming.size()
+				: std::min(j + 1, incoming.size());
+			for (auto k = j; k < limit; ++k) {
+				if (!text.isEmpty() && !text.endsWith('\n')) text += doc.eol(range.begin);
+				text += Slice(doc.bytes, incoming[k]->line);
+			}
+			patches.push_back({ range, FitStatement(doc, range, std::move(text)) });
+		}
+	}
+	return patches;
+}
+
+// Interleaved comments and unrelated statements stay at their original
+// positions. A group owns its header and every statement below its decoded
+// address, even when another object's header appears between two descendants.
+[[nodiscard]] QByteArray CopyStatements(
+		const Document &doc,
+		const Statements &items,
+		const std::vector<Patch> &rename) {
+	auto result = QByteArray();
+	for (const auto *item : items) {
+		auto line = Slice(doc.bytes, item->line);
+		for (const auto &[range, text] : rename) {
+			if (range.begin >= item->line.begin && range.end <= item->line.end) {
+				line.replace(range.begin - item->line.begin, range.end - range.begin, text);
+				break;
+			}
+		}
+		if (!result.isEmpty() && !result.endsWith('\n')) result += doc.eol(item->line.begin);
+		result += line;
+	}
+	if (result.endsWith("\r\n")) result.chop(2);
+	else if (result.endsWith('\n')) result.chop(1);
+	return result;
+}
+
+[[nodiscard]] std::vector<Patch> PermuteBlocks(
+		const Document &doc,
+		const std::vector<Statements> &groups,
+		const std::vector<size_t> &order) {
+	auto patches = std::vector<Patch>();
+	for (size_t i = 0; i != groups.size(); ++i) {
+		if (order[i] == i) continue;
+		auto removed = RemoveStatements(doc, groups[i], false);
+		removed.front().text = FitStatement(doc, removed.front().range,
+			CopyStatements(doc, groups[order[i]], {}));
+		patches.insert(patches.end(), removed.begin(), removed.end());
+	}
+	return patches;
+}
+
+[[nodiscard]] QByteArray HeaderKey(const SettingAddress &address) {
+	auto keys = SettingAddress();
+	for (const auto &part : address) {
+		if (std::holds_alternative<QString>(part)) keys.push_back(part);
+	}
+	return DottedKey(keys, 0);
+}
+
+[[nodiscard]] QByteArray RecordText(
+		const Fragment &fragment, QByteArray header, const QByteArray &eol) {
+	for (const auto *entry : InlineEntries(fragment.document, { u"value"_q })) {
+		header += eol + Slice(fragment.bytes, entry->body);
+	}
+	return header;
+}
+
+[[nodiscard]] SettingsEditResult EditArrayTables(
+		const Document &doc,
+		const SettingAddress &address,
+		const SettingDescriptor &descriptor,
+		const SettingsArrayEdit &edit,
+		const toml::array &original) {
+	auto groups = std::vector<Statements>();
+	for (size_t i = 0; i != original.size(); ++i) {
+		auto element = address;
+		element.emplace_back(i);
+		auto owned = OwnedStatements(doc, element);
+		if (owned.empty() || !owned.front()->header || owned.front()->address != element) {
+			return Fail(doc, address, Status::Unsupported, u"The table record has no proven header span."_q);
+		}
+		groups.push_back(std::move(owned));
+	}
+	auto expected = toml::table(doc.tree);
+	auto &array = *Find(expected, address)->as_array();
+	const auto index = edit.index;
+	if (edit.operation == Op::Move) {
+		MoveArrayValue(array, index, edit.destination);
+		const auto order = MoveOrder(groups.size(), index, edit.destination);
+		auto moved = Verify(doc, address, expected, PermuteStatements(doc, groups, order));
+		return moved.ok() ? moved : Verify(doc, address, expected, PermuteBlocks(doc, groups, order));
+	}
+	if (edit.operation == Op::Erase) {
+		array.erase(array.cbegin() + index);
+		auto patches = RemoveStatements(doc, groups[index]);
+		if (array.empty()) {
+			const auto container = PhysicalParent(doc, address);
+			const auto key = DottedKey(address, container.size());
+			const auto patch = InsertAssignment(doc, container, key + " = []");
+			if (!patch) return Fail(doc, address, Status::Unsupported, u"No proven slot for the empty array."_q);
+			// Merge an insertion on the boundary of a removed group. The last
+			// group can own the separator immediately before that boundary.
+			const auto at = patch->range.begin;
+			const auto overlap = std::find_if(patches.begin(), patches.end(), [&](const auto &removed) {
+				return removed.range.begin <= at && at < removed.range.end;
+			});
+			if (overlap == patches.end()) {
+				patches.insert(patches.begin(), *patch);
+			} else {
+				overlap->text = FitStatement(doc, overlap->range,
+					Slice(doc.bytes, { overlap->range.begin, at }) + patch->text);
+			}
+		}
+		return Verify(doc, address, expected, std::move(patches));
+	}
+	const auto copying = edit.operation == Op::Duplicate;
+	const auto replacing = edit.operation == Op::Replace;
+	const auto ordinal = copying ? edit.destination : index;
+	const auto at = ordinal < groups.size()
+		? groups[ordinal].front()->line.begin : groups.back().back()->line.end;
+	auto text = QByteArray();
+	auto record = toml::table();
+	if (copying) {
+		record = toml::table(*original.get(index)->as_table());
+		auto rename = std::vector<Patch>();
+		if (NeedsRecordName(descriptor.id)) {
+			auto name = address;
+			name.emplace_back(index);
+			name.emplace_back(u"name"_q);
+			const auto info = doc.find(name);
+			if (!info || !info->token || !info->node->is_string()) {
+				return Fail(doc, address, Status::Unsupported, u"The cloned record needs a proven name field."_q);
+			}
+			rename.push_back({ *info->token, Quote(*edit.duplicateName, Slice(doc.bytes, *info->token)) });
+			record.insert_or_assign("name", edit.duplicateName->toStdString());
+		}
+		text = CopyStatements(doc, groups[index], rename);
+	} else {
+		const auto fragment = Fragment(ValueSpelling(edit.value, {}));
+		const auto table = fragment.node ? fragment.node->as_table() : nullptr;
+		if (!table) {
+			return Fail(doc, address, Status::InvalidValue, u"Expected one inline table for the new record."_q);
+		}
+		record = toml::table(*table);
+		record.is_inline(false);
+		if (replacing) {
+			auto header = Slice(doc.bytes, groups[index].front()->line);
+			if (header.endsWith("\r\n")) header.chop(2);
+			else if (header.endsWith('\n')) header.chop(1);
+			text = RecordText(fragment, std::move(header), doc.eol(at));
+		} else {
+			text = RecordText(fragment, "[[" + HeaderKey(address) + "]]", doc.eol(at));
+		}
+	}
+	if (replacing) {
+		if (SameNode(*array.get(index), record)) return { doc.bytes, Status::Unchanged, address, {} };
+		array.replace(array.cbegin() + index, record);
+		auto patches = RemoveStatements(doc, groups[index]);
+		// Replacement preserves the original leading boundary, including in a
+		// final block whose removal otherwise consumes the preceding newline.
+		if (patches.front().range.begin < at) {
+			text.prepend(Slice(doc.bytes, { patches.front().range.begin, at }));
+		}
+		patches.front().text = FitStatement(doc, patches.front().range, std::move(text));
+		return Verify(doc, address, expected, std::move(patches));
+	}
+	array.insert(array.cbegin() + ordinal, record);
+	return Verify(doc, address, expected, { InsertLines(doc, at, text) });
+}
+
+[[nodiscard]] bool IsNamedObject(SettingId id) {
+	return id == SettingId::ListObject || id == SettingId::PresetObject
+		|| id == SettingId::ListSetObject || id == SettingId::FolderSetObject
+		|| id == SettingId::MediaSetObject;
+}
+
+[[nodiscard]] bool ValidObjectName(SettingId id, const QString &name) {
+	if (!name.isValidUtf16()) return false;
+	if (id == SettingId::ListObject) return !name.startsWith('*');
+	if (id == SettingId::PresetObject) return !IsReservedPresetName(name);
+	if (id == SettingId::ListSetObject || id == SettingId::FolderSetObject) {
+		return SpreadReference(AllFoldersName()) != name;
+	}
+	return !name.trimmed().isEmpty() && name.size() <= 128
+		&& std::none_of(name.begin(), name.end(), [](QChar c) {
+			return c.unicode() < 0x20 || c.unicode() == 0x7f;
+		});
+}
+
+[[nodiscard]] QByteArray Rekey(const Document &doc, Range key, const QString &value) {
+	const auto old = Slice(doc.bytes, key);
+	return old.startsWith('\'') || old.startsWith('"') ? Quote(value, old) : SpellKey(value);
+}
+
+[[nodiscard]] std::optional<std::vector<Patch>> RenameStatements(
+		const Document &doc,
+		const SettingAddress &object,
+		const Statements &owned,
+		const QString &newName) {
+	auto result = std::vector<Patch>();
+	for (const auto *entry : owned) {
+		if (StartsWith(entry->container, object)) continue;
+		if (object.size() <= entry->container.size()) return std::nullopt;
+		const auto component = object.size() - 1 - entry->container.size();
+		if (component >= entry->keys.size()) return std::nullopt;
+		const auto key = entry->keys[component];
+		result.push_back({ key, Rekey(doc, key, newName) });
+	}
+	return result;
+}
+
+[[nodiscard]] std::vector<SettingAddress> OrderedChildren(
+		const Document &doc, const SettingAddress &parent) {
+	auto ranked = std::vector<std::pair<qsizetype, SettingAddress>>();
+	for (const auto &[address, node] : doc.nodes) {
+		if (address.size() != parent.size() + 1 || !StartsWith(address, parent)) continue;
+		// A wrong-shaped sibling is still a physical slot. Keep it anchored by
+		// refusing a move through that slot if it cannot prove an object span.
+		auto first = doc.bytes.size();
+		for (const auto &[path, entry] : doc.assignments) {
+			if (StartsWith(path, address)) first = std::min(first, entry.body.begin);
+		}
+		for (const auto &statement : doc.statements) {
+			if (StartsWith(statement.address, address)) first = std::min(first, statement.body.begin);
+		}
+		ranked.emplace_back(first, address);
+	}
+	std::sort(ranked.begin(), ranked.end());
+	auto result = std::vector<SettingAddress>();
+	for (auto &entry : ranked) result.push_back(std::move(entry.second));
+	return result;
+}
+
+[[nodiscard]] SettingsEditResult VerifyNamedOrder(
+		const Document &doc,
+		const SettingAddress &address,
+		const SettingAddress &parent,
+		const toml::table &expected,
+		std::vector<Patch> patches,
+		const std::vector<SettingAddress> &order) {
+	auto result = Verify(doc, address, expected, std::move(patches));
+	if (result.ok()) {
+		const auto candidate = Document(result.bytes);
+		if (!candidate.error.isEmpty() || OrderedChildren(candidate, parent) != order) {
+			return Fail(doc, address, Status::VerificationFailed, u"The named objects did not move into the requested source order."_q);
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+SettingsEditResult EditSettingArray(
+		const QByteArray &current,
+		const QByteArray &expectedRevision,
+		const SettingAddress &address,
+		const SettingsArrayEdit &edit) {
+	const auto doc = Document(current);
+	if (const auto failure = CheckEdit(doc, expectedRevision, address)) return *failure;
+	const auto descriptor = FindSettingDescriptor(address);
+	if (!descriptor || descriptor->codec != SettingCodec::Array || edit.operation == Op::Rename) {
+		return Fail(doc, address, Status::Unsupported, u"The path or operation is not an editable array."_q);
+	}
+	const auto location = doc.find(address);
+	const auto array = location ? location->node->as_array() : nullptr;
+	if (!array && (location || edit.operation != Op::Insert)) {
+		return Fail(doc, address, Status::Unsupported, u"The source has no array at this address."_q);
+	}
+	const auto size = array ? array->size() : 0;
+	if ((edit.operation == Op::Insert ? edit.index > size : edit.index >= size)
+		|| (edit.operation == Op::Move && edit.destination >= size)
+		|| (edit.operation == Op::Duplicate && edit.destination > size)) {
+		return Fail(doc, address, Status::InvalidValue, u"The array ordinal is outside the captured array."_q);
+	}
+	if (edit.operation == Op::Move && edit.index == edit.destination) {
+		return { current, Status::Unchanged, address, {} };
+	}
+	if (edit.operation == Op::Duplicate && NeedsRecordName(descriptor->id)
+		&& (!edit.duplicateName || !UniqueRecordName(*array, descriptor->id, *edit.duplicateName))) {
+		return Fail(doc, address, Status::InvalidValue, u"Supply a new unique name for this copy."_q);
+	}
+	if (edit.operation == Op::Insert || edit.operation == Op::Replace) {
+		if (const auto value = std::get_if<QString>(&edit.value); value && !value->isValidUtf16()) {
+			return Fail(doc, address, Status::InvalidValue, u"The string contains invalid UTF-16."_q);
+		}
+	}
+	if (array) {
+		if (ArrayOfTables(*array)) return EditArrayTables(doc, address, *descriptor, edit, *array);
+		if (!location->token) {
+			return Fail(doc, address, Status::Unsupported, u"The array has no proven token span."_q);
+		}
+		return EditInlineArray(doc, address, *descriptor, edit, *location, *array);
+	}
+	const auto spelling = ValueSpelling(edit.value, {});
+	const auto fragment = Fragment(spelling);
+	if (!fragment.node || !ArrayValueAllowed(descriptor->id, *fragment.node)) {
+		return Fail(doc, address, Status::InvalidValue, u"Expected one TOML value accepted by this array."_q);
+	}
+	auto expected = toml::table(doc.tree);
+	auto newArray = toml::array();
+	newArray.push_back(*fragment.node);
+	const auto container = PhysicalParent(doc, address);
+	const auto key = DottedKey(address, container.size());
+	const auto patch = InsertAssignment(doc, container, key + " = [" + spelling + "]");
+	if (!patch || !SetAssignment(expected, address, container, newArray)) {
+		return Fail(doc, address, Status::Unsupported, u"No proven assignment slot for the array."_q);
+	}
+	return Verify(doc, address, expected, { *patch });
+}
+
+SettingsEditResult EditSettingObject(
+		const QByteArray &current,
+		const QByteArray &expectedRevision,
+		const SettingAddress &address,
+		const SettingsObjectEdit &edit) {
+	const auto doc = Document(current);
+	if (const auto failure = CheckEdit(doc, expectedRevision, address)) return *failure;
+	const auto descriptor = FindSettingDescriptor(address);
+	if (!descriptor || !IsNamedObject(descriptor->id) || edit.operation == Op::Replace) {
+		return Fail(doc, address, Status::Unsupported, u"The path or operation is not a named object edit."_q);
+	}
+	const auto info = doc.find(address);
+	const auto inserting = edit.operation == Op::Insert;
+	const auto renaming = edit.operation == Op::Rename;
+	const auto copying = edit.operation == Op::Duplicate;
+	if ((!inserting && (!info || !info->node->is_table())) || (inserting && info)) {
+		return Fail(doc, address, Status::InvalidValue, u"The captured object is missing, conflicts, or already exists."_q);
+	}
+	auto target = address;
+	if (renaming || copying) target.back() = edit.name;
+	if (renaming && target == address) return { current, Status::Unchanged, address, {} };
+	if ((renaming || copying || inserting)
+		&& (!ValidObjectName(descriptor->id, std::get<QString>(target.back()))
+			|| doc.find(target))) {
+		return Fail(doc, address, Status::InvalidValue, u"The new name is reserved, invalid or already defined."_q);
+	}
+	auto parent = address;
+	parent.pop_back();
+	const auto container = PhysicalParent(doc, address);
+	const auto inlineParent = doc.find(container)->kind == Kind::InlineTable;
+	auto expected = toml::table(doc.tree);
+	if (inserting) {
+		const auto fragment = Fragment(edit.value.trimmed());
+		const auto table = fragment.node ? fragment.node->as_table() : nullptr;
+		if (!table) return Fail(doc, address, Status::InvalidValue, u"Expected one inline table for the object."_q);
+		auto object = toml::table(*table);
+		auto patch = std::optional<Patch>();
+		if (inlineParent) {
+			patch = InsertAssignment(doc, container, DottedKey(address, container.size())
+				+ " = " + edit.value.trimmed());
+		} else {
+			object.is_inline(false);
+			patch = InsertLines(doc, doc.bytes.size(),
+				RecordText(fragment, "[" + HeaderKey(address) + "]", doc.eol(doc.bytes.size())));
+		}
+		if (!patch || !SetAssignment(expected, address, container, object)) {
+			return Fail(doc, address, Status::Unsupported, u"No proven slot for a new object."_q);
+		}
+		return Verify(doc, address, expected, { *patch });
+	}
+	const auto entry = doc.assignment(address);
+	const auto owned = OwnedStatements(doc, address);
+	if (renaming) {
+		auto spans = owned;
+		if (entry && inlineParent) spans.push_back(entry);
+		if (spans.empty() && inlineParent) {
+			for (const auto &[path, assignment] : doc.assignments) {
+				if (assignment.container == container && StartsWith(path, address)) {
+					spans.push_back(&assignment);
+				}
+			}
+		}
+		const auto patches = RenameStatements(doc, address, spans, edit.name);
+		if (!patches || patches->empty() || !SetAssignment(expected, target, container, *info->node)) {
+			return Fail(doc, address, Status::Unsupported, u"The object name has no proven source spelling."_q);
+		}
+		EraseAssignment(expected, address, container);
+		return Verify(doc, address, expected, *patches);
+	}
+	if (edit.operation == Op::Erase) {
+		EraseAssignment(expected, address, container);
+		if (entry) {
+			return Verify(doc, address, expected, { { RemoveAssignment(doc, *entry), {} } });
+		}
+		if (!owned.empty()) {
+			return Verify(doc, address, expected, RemoveStatements(doc, owned));
+		}
+		return Fail(doc, address, Status::Unsupported, u"The object's complete source spans could not be proved."_q);
+	}
+	if (copying) {
+		if (!SetAssignment(expected, target, container, *info->node)) {
+			return Fail(doc, address, Status::Unsupported, u"No proven destination for the duplicate."_q);
+		}
+		auto spans = owned;
+		if (entry && inlineParent) spans.push_back(entry);
+		const auto rename = RenameStatements(doc, address, spans, edit.name);
+		if (!rename || rename->empty()) {
+			return Fail(doc, address, Status::Unsupported, u"The object name to copy has no proven source spelling."_q);
+		}
+		if (inlineParent) {
+			auto text = Slice(doc.bytes, entry->body);
+			const auto &[range, spelling] = rename->front();
+			text.replace(range.begin - entry->body.begin, range.end - range.begin, spelling);
+			const auto patch = InsertAssignment(doc, container, text);
+			return Verify(doc, address, expected, { *patch });
+		}
+		// Insert beside the original's last span. Dotted assignments share the
+		// same active header as that span, and copied explicit headers carry
+		// their own namespace.
+		return Verify(doc, address, expected, { InsertLines(doc, owned.back()->line.end,
+			CopyStatements(doc, owned, *rename)) });
+	}
+	const auto children = OrderedChildren(doc, parent);
+	if (edit.destination >= children.size()) {
+		return Fail(doc, address, Status::InvalidValue, u"The destination is outside the named collection."_q);
+	}
+	const auto from = size_t(std::find(children.begin(), children.end(), address) - children.begin());
+	if (from == edit.destination) return { current, Status::Unchanged, address, {} };
+	const auto order = MoveOrder(children.size(), from, edit.destination);
+	auto reordered = std::vector<SettingAddress>();
+	for (const auto ordinal : order) reordered.push_back(children[ordinal]);
+	auto patches = std::vector<Patch>();
+	if (inlineParent) {
+		for (size_t i = 0; i != order.size(); ++i) {
+			if (order[i] == i) continue;
+			// The existing readers break equal-line ties by key. A byte-only
+			// reorder within that tie would promise an order they cannot use.
+			if (doc.find(children[i])->node->source().begin.line
+				== doc.find(children[order[i]])->node->source().begin.line) {
+				return Fail(doc, address, Status::Unsupported,
+					u"Named objects on the same line have no effective reorder operation."_q);
+			}
+			const auto to = doc.assignment(children[i]);
+			const auto source = doc.assignment(children[order[i]]);
+			if (!to || !source || to->container != source->container) {
+				return Fail(doc, address, Status::Unsupported, u"The inline objects do not have interchangeable source positions."_q);
+			}
+			patches.push_back({ to->body, Slice(doc.bytes, source->body) });
+		}
+	} else {
+		auto groups = std::vector<Statements>();
+		for (const auto &child : children) {
+			auto group = OwnedStatements(doc, child);
+			if (group.empty()) {
+				return Fail(doc, address, Status::Unsupported, u"A named object has no proven statement group."_q);
+			}
+			groups.push_back(std::move(group));
+		}
+		auto moved = VerifyNamedOrder(doc, address, parent, expected,
+			PermuteStatements(doc, groups, order), reordered);
+		if (moved.ok()) return moved;
+		patches = PermuteBlocks(doc, groups, order);
+	}
+	return VerifyNamedOrder(doc, address, parent, expected, std::move(patches), reordered);
+}
+
+SettingsEditResult EditSettingListMembers(
+		const QByteArray &current,
+		const QByteArray &expectedRevision,
+		const QString &list,
+		const std::vector<PeerIdValue> &members,
+		const std::optional<QByteArray> &inherited) {
+	const auto address = SettingAddress{ u"lists"_q, list, u"members"_q };
+	const auto doc = Document(current);
+	if (const auto failure = CheckEdit(doc, expectedRevision, address)) return *failure;
+	auto unique = std::set<PeerIdValue>(members.begin(), members.end());
+	if (!list.isValidUtf16() || list.startsWith('*') || unique.size() != members.size()) {
+		return Fail(doc, address, Status::InvalidValue, u"The list name or member order is invalid."_q);
+	}
+	auto candidate = current;
+	auto location = doc.find(address);
+	auto source = std::optional<Document>();
+	if (!location && inherited) {
+		source.emplace(*inherited);
+		if (!source->error.isEmpty()) {
+			return Fail(doc, address, Status::InvalidSource, source->error);
+		}
+		location = source->find(address);
+	}
+	auto actual = std::vector<PeerIdValue>();
+	auto effective = std::vector<PeerIdValue>();
+	if (location) {
+		const auto array = location->node->as_array();
+		if (!array || !location->token) {
+			return Fail(doc, address, Status::Unsupported,
+				u"Members require a proven array. Repair the original value first."_q);
+		}
+		auto seen = std::set<PeerIdValue>();
+		for (const auto &element : *array) {
+			const auto peer = element.value<PeerIdValue>();
+			if (!peer) {
+				return Fail(doc, address, Status::Unsupported,
+					u"Repair or remove the invalid member entry before a bulk edit."_q);
+			}
+			actual.push_back(*peer);
+			if (seen.insert(*peer).second) effective.push_back(*peer);
+		}
+	}
+	if (!doc.find(address)) {
+		const auto seed = location ? Slice(*inherited, *location->token) : QByteArray("[]");
+		const auto fragment = Fragment(seed);
+		if (!fragment.node || !fragment.node->is_array()) {
+			return Fail(doc, address, Status::VerificationFailed, u"The inherited array could not be copied."_q);
+		}
+		auto expected = toml::table(doc.tree);
+		const auto container = PhysicalParent(doc, address);
+		const auto key = DottedKey(address, container.size());
+		const auto patch = InsertAssignment(doc, container, key + " = " + seed);
+		if (!patch || !SetAssignment(expected, address, container, *fragment.node)) {
+			return Fail(doc, address, Status::Unsupported, u"No proven location for a membership fork."_q);
+		}
+		auto seeded = Verify(doc, address, expected, { *patch });
+		if (!seeded.ok()) return seeded;
+		candidate = std::move(seeded.bytes);
+	}
+	if (effective != members) {
+		auto edits = std::vector<SettingsEdit>();
+		for (size_t i = 0; i != members.size(); ++i) {
+			const auto peer = members[i];
+			const auto begin = actual.begin() + i;
+			const auto match = std::find(begin, actual.end(), peer);
+			if (match == actual.end()) {
+				edits.push_back({ address, SettingsArrayEdit{ Op::Insert, i, 0, peer } });
+				actual.insert(begin, peer);
+			} else if (match != begin) {
+				edits.push_back({ address, SettingsArrayEdit{
+					Op::Move, size_t(match - actual.begin()), i } });
+				std::rotate(begin, match, std::next(match));
+			}
+		}
+		for (auto i = actual.size(); i > members.size(); --i) {
+			edits.push_back({ address, SettingsArrayEdit{ Op::Erase, i - 1 } });
+		}
+		auto changed = ApplySettingsEdits(candidate, Revision(candidate), edits);
+		if (!changed.ok()) {
+			changed.bytes = current;
+			return changed;
+		}
+		candidate = std::move(changed.bytes);
+	}
+	const auto status = candidate == current ? Status::Unchanged : Status::Changed;
+	return { std::move(candidate), status, address, {} };
+}
+
+SettingsEditResult ApplySettingsEdits(
+		const QByteArray &current,
+		const QByteArray &expectedRevision,
+		const std::vector<SettingsEdit> &edits) {
+	if (Revision(current) != expectedRevision) {
+		return { current, Status::StaleRevision, {}, u"The settings bytes changed after review."_q };
+	}
+	if (edits.empty()) {
+		const auto doc = Document(current);
+		if (const auto failure = CheckEdit(doc, expectedRevision, {})) return *failure;
+	}
+	auto candidate = current;
+	for (const auto &intent : edits) {
+		const auto &address = intent.address;
+		const auto revision = Revision(candidate);
+		auto result = std::visit([&](const auto &edit) {
+			using T = std::decay_t<decltype(edit)>;
+			if constexpr (std::is_same_v<T, SettingsArrayEdit>) {
+				return EditSettingArray(candidate, revision, address, edit);
+			} else if constexpr (std::is_same_v<T, SettingsObjectEdit>) {
+				return EditSettingObject(candidate, revision, address, edit);
+			} else {
+				return EditSettingScalar(candidate, revision, address, edit);
+			}
+		}, intent.operation);
+		if (!result.ok()) {
+			result.bytes = current;
+			return result;
+		}
+		candidate = std::move(result.bytes);
+	}
+	const auto status = (candidate == current) ? Status::Unchanged : Status::Changed;
+	return { std::move(candidate), status, {}, {} };
 }
 
 } // namespace Purple

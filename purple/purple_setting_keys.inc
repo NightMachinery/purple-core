@@ -62,7 +62,7 @@ PURPLE_SETTING(ViewName, "name", "presets.*.views.[].name", String, "@required",
 PURPLE_SETTING(ViewPins, "pinned", "presets.*.views.[].pinned", Array, "[]", "Ordered view pins", "peer-id")
 PURPLE_SETTING(ViewListOrder, "list_order", "presets.*.views.[].list_order", Array, "@required", "Ordered list entries and spreads", "")
 PURPLE_SETTING(EntryList, "list", "list_sets.*.list_order.[].list|presets.*.list_order.[].list|presets.*.views.[].list_order.[].list", String, "@required", "List this entry matches", "")
-PURPLE_SETTING(EntryNotify, "notify_p", "list_sets.*.list_order.[].notify_p|presets.*.list_order.[].notify_p|presets.*.views.[].list_order.[].notify_p", Boolean, "true", "Allow notifications for matching chats", "")
+PURPLE_SETTING(EntryNotify, "notify_p", "list_sets.*.list_order.[].notify_p|presets.*.list_order.[].notify_p", Boolean, "true", "Allow notifications for matching chats", "")
 PURPLE_SETTING(EntryRetiredShow, "show_p", "list_sets.*.list_order.[].show_p|presets.*.list_order.[].show_p|presets.*.views.[].list_order.[].show_p", Retired, "", "Use show_mode", "")
 PURPLE_SETTING(EntryRetiredMention, "groups_require_mention_p", "list_sets.*.list_order.[].groups_require_mention_p|presets.*.list_order.[].groups_require_mention_p|presets.*.views.[].list_order.[].groups_require_mention_p", Retired, "", "Use show_mode", "")
 PURPLE_SETTING(FolderName, "name", "folder_sets.*.folders.[].name|presets.*.folders.[].name", String, "@required", "Folder this entry matches", "")
@@ -162,3 +162,4 @@ PURPLE_SETTING(Snooze, "snooze", "screen_time.budgets.[].snooze", Duration, "\"5
 PURPLE_SETTING(SnoozesPerDay, "snoozes_per_day", "screen_time.budgets.[].snoozes_per_day", Integer, "2", "Daily snooze count, with zero meaning disabled", "0..INT_MAX")
 PURPLE_SETTING(PremiumEnabled, "enabled_p", "premium.enabled_p", Boolean, "true", "Enable local Premium features", "")
 PURPLE_SETTING(RetiredPremium, "enabled", "premium.enabled", Retired, "", "Use enabled_p", "")
+PURPLE_SETTING(ViewEntryNotify, "notify_p", "presets.*.views.[].list_order.[].notify_p", Retired, "", "Notification policy is owned by the preset, not the view", "")

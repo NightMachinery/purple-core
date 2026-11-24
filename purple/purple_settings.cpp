@@ -60,7 +60,7 @@ constexpr SettingDescriptor kSettingDescriptors[] = {
 		const auto dot = pattern.find('.');
 		const auto token = pattern.substr(0, dot);
 		const auto key = std::get_if<QString>(&part);
-		if (key ? (token == "[]" || (token != "*" && *key != Text(token)))
+		if (key ? (token == "[]" || (token != "*" && *key != QLatin1StringView(token.data(), qsizetype(token.size()))))
 			: token != "[]") {
 			return false;
 		}
@@ -118,6 +118,25 @@ public:
 		return table;
 	}
 
+	[[nodiscard]] bool tracing() const { return _reads != nullptr; }
+
+	void resolve(
+			const toml::table &table,
+			SettingId id,
+			const QString &consumer,
+			QVariant value) const {
+		if (!_reads) return;
+		auto address = _addresses.at(&table);
+		address.emplace_back(Text(KeyName(id)));
+		for (auto i = _reads->rbegin(); i != _reads->rend(); ++i) {
+			if (i->address == address && i->id == id) {
+				i->effective = std::move(value);
+				i->consumer = consumer;
+				return;
+			}
+		}
+	}
+
 private:
 	void index(const toml::node &node, const SettingAddress &address) {
 		if (const auto table = node.as_table()) {
@@ -146,7 +165,7 @@ private:
 		if (!Matches(DescribeSetting(id), address)) {
 			qFatal("Settings reader used descriptor %d at the wrong TOML path", int(id));
 		}
-		auto read = SettingRead{ id, std::move(address), node != nullptr, {}, 0, 0 };
+		auto read = SettingRead{ id, std::move(address), node != nullptr };
 		if (node) {
 			const auto &source = node->source();
 			read.sourcePath = source.path ? Text(*source.path) : QString();
@@ -595,10 +614,11 @@ public:
 
 	[[nodiscard]] std::vector<ListEntry> listOrder(
 			const toml::array &array,
-			const QString &context) {
+			const QString &context,
+			bool view = false) {
 		auto result = std::vector<ListEntry>();
 		auto visited = QStringList();
-		expandLists(array, context, visited, result);
+		expandLists(array, context, visited, result, view);
 		return result;
 	}
 
@@ -627,7 +647,8 @@ private:
 		const toml::array &array,
 		const QString &context,
 		QStringList &visited,
-		std::vector<ListEntry> &out);
+		std::vector<ListEntry> &out,
+		bool view);
 	void expandFolders(
 		const toml::array &array,
 		const QString &context,
@@ -684,7 +705,8 @@ void Expander::expandLists(
 		const toml::array &array,
 		const QString &context,
 		QStringList &visited,
-		std::vector<ListEntry> &out) {
+		std::vector<ListEntry> &out,
+		bool view) {
 	for (auto &&element : array) {
 		if (const auto table = element.as_table()) {
 			const auto name = ReadString(_root, *table, SettingId::EntryList, context, _warnings);
@@ -716,8 +738,19 @@ void Expander::expandLists(
 			auto entry = ListEntry();
 			entry.list = *name;
 			entry.show = ReadShowMode(_root, *table, inner, _warnings);
-			entry.notify = ReadBool(_root, *table, SettingId::EntryNotify, inner, _warnings);
+			const auto notify = view ? SettingId::ViewEntryNotify : SettingId::EntryNotify;
+			entry.notify = ReadBool(_root, *table, notify, inner, _warnings);
 			entry.stories = ReadStoryMode(_root, *table, inner, _warnings);
+			if (_root.tracing()) {
+				_root.resolve(*table, SettingId::EntryList, context, entry.list);
+				_root.resolve(*table, SettingId::ShowMode, context,
+					entry.show ? QVariant(ShowModeName(*entry.show)) : QVariant());
+				if (!view) {
+					_root.resolve(*table, notify, context, entry.notify.value_or(true));
+				}
+				_root.resolve(*table, SettingId::EntryStories, context,
+					entry.stories ? QVariant(StoryModeName(*entry.stories)) : QVariant());
+			}
 			WarnRetired(
 				_root,
 				*table,
@@ -746,7 +779,7 @@ void Expander::expandLists(
 			visited,
 			nullptr);
 		if (nested) {
-			expandLists(*nested, context, visited, out);
+			expandLists(*nested, context, visited, out, false);
 			visited.removeLast();
 		}
 	}
@@ -766,9 +799,10 @@ void Expander::expandFolders(
 			_warnings.push_back(
 				u"%1: '%2' is named more than once, keeping the first (%3)."_q
 					.arg(context, folder.name, At(at)));
-			return;
+			return false;
 		}
 		out.push_back(std::move(folder));
+		return true;
 	};
 	for (auto &&element : array) {
 		if (const auto table = element.as_table()) {
@@ -817,7 +851,20 @@ void Expander::expandFolders(
 				inner,
 				u"write include_in_main_view = \"pinned\" instead"_q,
 				_warnings);
-			push(std::move(folder), element);
+			if (push(std::move(folder), element) && _root.tracing()) {
+				const auto &row = out.back();
+				_root.resolve(*table, SettingId::FolderName, context, row.name);
+				_root.resolve(*table, SettingId::FolderEnabled, context, row.enabled.value_or(true));
+				_root.resolve(*table, SettingId::FolderShow, context, row.show.value_or(true));
+				_root.resolve(*table, SettingId::FolderNotify, context, row.notify.value_or(true));
+				_root.resolve(*table, SettingId::FolderBadge, context, row.badge.value_or(true));
+				_root.resolve(*table, SettingId::FolderInclude, context,
+					FolderIncludeName(row.include.value_or(FolderInclude::None)));
+				_root.resolve(*table, SettingId::ShowMode, context,
+					row.showMode ? QVariant(ShowModeName(*row.showMode)) : QVariant());
+				_root.resolve(*table, SettingId::EntryStories, context,
+					row.stories ? QVariant(StoryModeName(*row.stories)) : QVariant());
+			}
 			continue;
 		}
 		auto all = false;
@@ -906,7 +953,7 @@ void Expander::expandFolders(
 				// idiom unusable without saying anything to act on.
 				for (auto &&element : *ids) {
 					const auto entry = element.as_table();
-					if (!entry || !root.get(*entry, SettingId::EntryNotify)) {
+					if (!entry || !root.get(*entry, SettingId::ViewEntryNotify)) {
 						continue;
 					}
 					const auto named = root.get(*entry, SettingId::EntryList);
@@ -919,7 +966,7 @@ void Expander::expandFolders(
 								? Text(named->as_string()->get())
 								: u"?"_q));
 				}
-				view.listOrder = expander.listOrder(*ids, inner);
+				view.listOrder = expander.listOrder(*ids, inner, true);
 			} else {
 				warnings.push_back(u"%1: 'list_order' should be an array (%2)."_q
 					.arg(inner, At(*order)));
@@ -930,6 +977,12 @@ void Expander::expandFolders(
 				u"%1: names no list, so the tab would always be empty; "
 				"ignoring it."_q.arg(inner));
 			continue;
+		}
+		if (root.tracing()) {
+			root.resolve(*fields, SettingId::ViewName, context, view.name);
+			auto effectivePins = QVariantList();
+			for (const auto pin : view.pinned) effectivePins.push_back(QVariant::fromValue(pin));
+			root.resolve(*fields, SettingId::ViewPins, context, effectivePins);
 		}
 		result.push_back(std::move(view));
 	}
