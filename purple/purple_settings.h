@@ -1188,6 +1188,8 @@ struct ParseResult {
 	QString error;
 	std::vector<QString> readRoots;
 	std::vector<SettingRead> reads;
+	// Trace coverage is partial. The parsed settings and warnings are usable.
+	bool traceIncomplete = false;
 
 	[[nodiscard]] bool ok() const {
 		return error.isEmpty();

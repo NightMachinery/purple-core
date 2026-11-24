@@ -17,7 +17,13 @@ files, selected last-good files, and merged tree. Keep `inactive` and
 repeat when a reusable sequence is expanded by several consumers. A dormant
 sequence has no expansion trace until a preset references it. For resolved
 list/folder entries and additional views, the trace also records the resolved
-field and its consumer where available.
+field and its consumer where available. A descriptor or index mismatch sets
+`ParseResult::traceIncomplete` and omits the affected rows. The parsed model
+and warnings remain available, and trace-free parses skip the trace index
+and compatibility checks. Display an incomplete trace as partial provenance.
+The standalone suite enables `PURPLE_SETTINGS_STRICT_TRACE` to fail on
+descriptor mistakes. Set `PURPLE_SETTINGS_TRACE_FAULT_TESTS=1` to verify
+the production recovery and strict failure against scratch mutations.
 
 `EffectiveSettingValue` projects values from the existing parsed model.
 Durations use seconds, rule times use minutes since midnight, and choices
@@ -59,9 +65,12 @@ Use `EditSettingArray` for insertion, replacement, removal, duplication and
 moves at raw ordinals. The destination of a move is the final ordinal. The
 destination of a duplicate is its insertion ordinal. Pin, peer and member
 editors can use typed values. Mixed arrays and new record bodies accept one
-raw TOML value. Use scalar edits to change a single inline or array-of-tables
-field. Moving a record also moves its nested groups and unknown fields.
-Duplicating a view or ruleset takes a new unique name. Untouched spread
+raw TOML value. The literal must consume exactly one synthetic assignment
+before the splice can use it. Comments and line breaks inside that value are
+allowed. A trailing comment, extra assignment, or unmatched bracket is
+rejected. The finished candidate still has to match the expected full TOML
+tree. Use scalar edits to change a single inline or array-of-tables field.
+Moving a record also moves its nested groups and unknown fields. Duplicating a view or ruleset takes a new unique name. Untouched spread
 strings stay literal.
 
 `EditSettingObject` creates, renames, duplicates, deletes and orders named
@@ -73,8 +82,9 @@ and deletion are destructive to that record's fields, so review the full diff.
 `EditSettingListMembers` prepares a typed bulk membership change. With an
 inherited source and no local value, it copies only that raw members array
 into the destination and carries comments with retained members where
-ownership is provable. An empty selection leaves an explicit empty override.
-Reset removes that override with the usual scalar reset. The client must
+ownership is provable. The planner prepares all affected array slots and
+verifies the final candidate once. An empty selection leaves an explicit empty
+override. Reset removes that override with the usual scalar reset. The client must
 capture and check the inherited dependency and choose the destination through
 its existing Own/Stock/Follow route.
 

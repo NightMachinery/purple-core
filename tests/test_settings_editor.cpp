@@ -7,6 +7,7 @@ Licensed under the GNU General Public License, version 2 or later.
 
 #include <algorithm>
 #include <iostream>
+#include <string_view>
 
 using namespace Purple;
 
@@ -66,11 +67,11 @@ days = ["sat"]
 )TOML");
 	const auto traced = ParseSettingsWithTrace(text, u"global.toml"_q);
 	const auto plain = ParseSettings(text, u"global.toml"_q);
-	CHECK(traced.ok());
+	CHECK(traced.ok() && !traced.traceIncomplete);
 	CHECK(traced.settings == plain.settings);
 	CHECK(traced.warnings == plain.warnings);
 	CHECK(traced.readRoots == plain.readRoots);
-	CHECK(plain.reads.empty());
+	CHECK(plain.reads.empty() && !plain.traceIncomplete);
 	for (const auto &read : traced.reads) {
 		const auto descriptor = FindSettingDescriptor(read.address);
 		CHECK(descriptor && descriptor->id == read.id);
@@ -152,6 +153,7 @@ void TestLayerTrace() {
 		u"last_seen.trade_hold = '8s'\npeek.tap = '6s'\n"_q,
 		u"global.toml"_q, u"[broken"_q, u"account.toml"_q, options);
 	CHECK(result.account.usedGood);
+	CHECK(!result.effective.traceIncomplete);
 	CHECK(result.inactive.size() == 1);
 	CHECK(result.effective.settings.lastSeen.tradeHoldSeconds == 9);
 	CHECK(PeekTapSeconds(result.effective.settings) == 6);
@@ -162,6 +164,42 @@ void TestLayerTrace() {
 			[&](const auto &read) { return read.id == expected.first && read.sourcePath == expected.second; }));
 	}
 }
+// Run against a scratch build with either the nested days pattern removed
+// or the nested rule table omitted from the trace index.
+void TestIncompleteTrace() {
+	const auto text = uR"toml([schedule]
+rules = [{from = "09:00", to = "10:00", preset = "normal", days = ["mon"]}]
+[[schedule.rulesets]]
+name = "Fixture"
+[[schedule.rulesets.rules]]
+from = "10:00"
+to = "11:00"
+preset = "normal"
+days = ["tue"]
+)toml"_q;
+	const auto path = u"fixture.toml"_q;
+	const auto plain = ParseSettings(text, path);
+	CHECK(plain.ok() && !plain.traceIncomplete && plain.reads.empty());
+	CHECK(plain.settings.schedule.rules.size() == 1);
+	CHECK(!plain.settings.schedule.rulesets.empty()
+		&& plain.settings.schedule.rulesets.back().rules.size() == 1);
+	const auto traced = ParseSettingsWithTrace(text, path);
+	CHECK(traced.ok() && traced.traceIncomplete);
+	CHECK(traced.settings == plain.settings);
+	CHECK(traced.warnings == plain.warnings);
+	CHECK(std::any_of(traced.reads.begin(), traced.reads.end(), [](const auto &read) {
+		return read.id == SettingId::RuleDays && read.address.size() == 4 && read.present;
+	}));
+	CHECK(std::none_of(traced.reads.begin(), traced.reads.end(), [](const auto &read) {
+		return read.id == SettingId::RuleDays && read.address.size() == 6;
+	}));
+	auto options = SettingsLayerOptions();
+	options.traceReads = true;
+	const auto layered = LayerSettings(text, path, {}, u"own.toml"_q, options);
+	CHECK(layered.effective.ok() && layered.effective.traceIncomplete);
+	CHECK(layered.effective.settings.schedule == plain.settings.schedule);
+}
+
 void TestScalarEdits() {
 	const auto original = QByteArray("\xef\xbb\xbf") + QByteArray(
 		"# fixture\r\n"
@@ -306,6 +344,93 @@ void TestBulkAndReferences() {
 	CHECK(!ApplySettingsEdits("x = [", MapSettingsSource("x = [").revision, {}).ok());
 }
 
+void TestBulkMemberSlots() {
+	const auto bulk = [](const QByteArray &bytes, std::vector<PeerIdValue> ids) {
+		return EditSettingListMembers(bytes, MapSettingsSource(bytes).revision,
+			u"fixture"_q, ids);
+	};
+	const auto multiline = QByteArray(
+		"lists.fixture.members = [\r\n"
+		"  0x0F, # first\r\n"
+		"  # anchored\r\n"
+		"  6, # discarded\r\n"
+		"  15, # duplicate\r\n"
+		"  -3 # last\r\n"
+		"] # keep\r\nother = 'unchanged'");
+	CHECK(bulk(multiline, { 15, 6, -3 }).bytes == multiline);
+	const auto trimmed = bulk(multiline, { -3, 15 });
+	CHECK(trimmed.status == SettingsEditStatus::Changed);
+	CHECK(trimmed.bytes == "lists.fixture.members = [\r\n"
+		"  -3, # last\r\n"
+		"  # anchored\r\n"
+		"  0x0F # first\r\n"
+		"] # keep\r\nother = 'unchanged'");
+	const auto compact = QByteArray("lists.fixture.members = [1, 2]");
+	CHECK(bulk(compact, { 2, 3, 4, 1 }).bytes == "lists.fixture.members = [2, 3, 4, 1]");
+	const auto grown = bulk("lists.fixture.members = [\n  1 # one\n]", { 2, 3, 1 });
+	CHECK(grown.bytes == "lists.fixture.members = [\n  2,\n  3,\n  1 # one\n]");
+	const auto dropped = bulk("lists.fixture.members = [1, 2, 3]", {});
+	CHECK(dropped.ok() && ParseSettings(QString::fromUtf8(dropped.bytes), {})
+		.settings.lists.front().members.empty());
+	const auto empty = bulk("lists.fixture.members = []", { 9, 4 });
+	CHECK(empty.bytes == "lists.fixture.members = [9, 4]");
+	const auto invalid = QByteArray("lists.fixture.members = [1, 'unresolved']");
+	CHECK(bulk(invalid, { 1 }).bytes == invalid && !bulk(invalid, { 1 }).ok());
+	const auto compactComment = QByteArray("lists.fixture.members = [1, 2, # two\n  3]");
+	const auto rejected = bulk(compactComment, { 2, 1, 3 });
+	CHECK(rejected.status == SettingsEditStatus::Unsupported && rejected.bytes == compactComment);
+}
+
+void TestRawValueBoundaries() {
+	using Op = SettingsCollectionOp;
+	const auto array = SettingAddress{ u"schedule"_q, u"rulesets"_q };
+	const auto object = SettingAddress{ u"lists"_q, u"fixture"_q };
+	const auto record = QByteArray("{name = 'New'}");
+	for (const auto &suffix : {
+			QByteArray(" # unowned comment"),
+			QByteArray("\n# unowned comment"),
+			QByteArray("\nextra = 1"),
+			QByteArray("]\nextra = [2"),
+			QByteArray("\n[elsewhere]\nextra = 1") }) {
+		const auto payload = record + suffix;
+		for (const auto &source : {
+				QByteArray("unknown = [8] # untouched\n"),
+				QByteArray("schedule.rulesets = [{name = 'Old'}]\nunknown = true\n"),
+				QByteArray("[[schedule.rulesets]]\nname = 'Old'\n[unknown]\nkeep = true\n") }) {
+			const auto revision = MapSettingsSource(source).revision;
+			const auto inserted = EditSettingArray(source, revision, array, { Op::Insert, 0, 0, payload });
+			CHECK(inserted.status == SettingsEditStatus::InvalidValue && inserted.bytes == source);
+			if (source.contains("rulesets")) {
+				const auto replaced = EditSettingArray(source, revision, array, { Op::Replace, 0, 0, payload });
+				CHECK(replaced.status == SettingsEditStatus::InvalidValue && replaced.bytes == source);
+			}
+		}
+		for (const auto &source : {
+				QByteArray("# top\nunknown = 7"),
+				QByteArray("lists = { old = {title = 'Hold'} }\nunknown = 7") }) {
+			const auto revision = MapSettingsSource(source).revision;
+			const auto result = EditSettingObject(source, revision, object, { Op::Insert, {}, 0, payload });
+			CHECK(result.status == SettingsEditStatus::InvalidValue && result.bytes == source);
+			const auto replace = EditSettingObject(source, revision,
+				{ u"lists"_q, u"old"_q }, { Op::Replace, {}, 0, payload });
+			CHECK(replace.status == SettingsEditStatus::Unsupported && replace.bytes == source);
+		}
+	}
+	// This newline, comment and bracket are inside one valid nested value.
+	const auto confined = QByteArray("{name = 'New ] # literal', extra = [\n"
+		"  1, # owned comment\n  2\n]}");
+	const auto inlineSource = QByteArray("schedule.rulesets = [{name = 'Old'}]\nunknown = 7");
+	const auto inserted = EditSettingArray(inlineSource, MapSettingsSource(inlineSource).revision,
+		array, { Op::Insert, 0, 0, confined });
+	CHECK(inserted.ok() && inserted.bytes == "schedule.rulesets = [" + confined
+		+ ", {name = 'Old'}]\nunknown = 7");
+	const auto objectSource = QByteArray("unknown = 7 # keep");
+	const auto insertedObject = EditSettingObject(objectSource, MapSettingsSource(objectSource).revision,
+		object, { Op::Insert, {}, 0, confined });
+	CHECK(insertedObject.ok() && insertedObject.bytes == "unknown = 7 # keep\n[lists.fixture]\n"
+		"name = 'New ] # literal'\nextra = [\n  1, # owned comment\n  2\n]");
+}
+
 void TestObjectEdits() {
 	using Op = SettingsCollectionOp;
 	const auto input = QByteArray(
@@ -338,6 +463,12 @@ void TestObjectEdits() {
 	const auto inlineInput = QByteArray("lists = { 'a.b' = {title = 'A', extra = 1}, c = {} }");
 	CHECK(editObject(inlineInput, a, { Op::Rename, u"new.name"_q }).bytes
 		== "lists = { 'new.name' = {title = 'A', extra = 1}, c = {} }");
+	const auto duplicateInline = editObject(inlineInput, a, { Op::Duplicate, u"clone"_q });
+	CHECK(duplicateInline.ok() && duplicateInline.bytes ==
+		"lists = { 'a.b' = {title = 'A', extra = 1}, c = {}, 'clone' = {title = 'A', extra = 1} }");
+	const auto splitInline = QByteArray("lists = { 'a.b'.title = 'A', 'a.b'.extra = true, c = {} }");
+	const auto unsupported = editObject(splitInline, a, { Op::Duplicate, u"clone"_q });
+	CHECK(unsupported.status == SettingsEditStatus::Unsupported && unsupported.bytes == splitInline);
 	const auto dotted = QByteArray("lists.'a.b'.title = 'A'\nlists.'a.b'.extra = true");
 	CHECK(editObject(dotted, a, { Op::Erase }).bytes.isEmpty());
 	const auto exists = editObject(input, a, { Op::Duplicate, u"c"_q });
@@ -384,13 +515,20 @@ void TestArrayTables() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+	if (argc == 2 && std::string_view(argv[1]) == "--check-incomplete-trace") {
+		TestIncompleteTrace();
+		std::cout << checks << " checks, " << failures << " failures\n";
+		return failures ? 1 : 0;
+	}
 	TestRegistry();
 	TestLayerTrace();
 	TestScalarEdits();
 	TestOrderedEdits();
 	TestObjectEdits();
 	TestBulkAndReferences();
+	TestBulkMemberSlots();
+	TestRawValueBoundaries();
 	TestArrayTables();
 	std::cout << checks << " checks, " << failures << " failures\n";
 	return failures ? 1 : 0;

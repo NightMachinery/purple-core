@@ -87,11 +87,11 @@ public:
 	SettingsReader(
 		const toml::table &table,
 		std::vector<QString> &readRoots,
-		std::vector<SettingRead> *reads)
+		ParseResult *trace)
 	: _table(table)
 	, _readRoots(readRoots)
-	, _reads(reads) {
-		if (_reads) index(_table, {});
+	, _trace(trace) {
+		if (_trace) index(_table, {});
 	}
 
 	[[nodiscard]] const toml::node *get(SettingId id) const {
@@ -103,14 +103,14 @@ public:
 			const toml::table &table,
 			SettingId id) const {
 		const auto node = table.get(KeyName(id));
-		if (_reads) record(table, Text(KeyName(id)), id, node);
+		if (_trace) record(table, Text(KeyName(id)), id, node);
 		return node;
 	}
 
 	[[nodiscard]] const toml::table &entries(
 			const toml::table &table,
 			SettingId id) const {
-		if (_reads) {
+		if (_trace) {
 			for (const auto &[key, node] : table) {
 				record(table, Text(key.str()), id, &node);
 			}
@@ -118,18 +118,18 @@ public:
 		return table;
 	}
 
-	[[nodiscard]] bool tracing() const { return _reads != nullptr; }
+	[[nodiscard]] bool tracing() const { return _trace != nullptr; }
 
 	void resolve(
 			const toml::table &table,
 			SettingId id,
 			const QString &consumer,
 			QVariant value) const {
-		if (!_reads) return;
-		auto address = _addresses.at(&table);
-		address.emplace_back(Text(KeyName(id)));
-		for (auto i = _reads->rbegin(); i != _reads->rend(); ++i) {
-			if (i->address == address && i->id == id) {
+		if (!_trace) return;
+		const auto address = traceAddress(table, Text(KeyName(id)), id);
+		if (!address) return;
+		for (auto i = _trace->reads.rbegin(); i != _trace->reads.rend(); ++i) {
+			if (i->address == *address && i->id == id) {
 				i->effective = std::move(value);
 				i->consumer = consumer;
 				return;
@@ -155,29 +155,54 @@ private:
 		}
 	}
 
+	void traceError(SettingId id, const char *reason) const {
+#ifdef PURPLE_SETTINGS_STRICT_TRACE
+		qFatal("Settings trace descriptor %d: %s", int(id), reason);
+#else
+		(void)id;
+		(void)reason;
+		_trace->traceIncomplete = true;
+#endif
+	}
+
+	[[nodiscard]] std::optional<SettingAddress> traceAddress(
+			const toml::table &table,
+			QString key,
+			SettingId id) const {
+		const auto parent = _addresses.find(&table);
+		if (parent == _addresses.end()) {
+			traceError(id, "table address was not indexed");
+			return std::nullopt;
+		}
+		auto address = parent->second;
+		address.push_back(std::move(key));
+		if (!Matches(DescribeSetting(id), address)) {
+			traceError(id, "descriptor does not match the TOML path");
+			return std::nullopt;
+		}
+		return address;
+	}
+
 	void record(
 			const toml::table &table,
 			QString key,
 			SettingId id,
 			const toml::node *node) const {
-		auto address = _addresses.at(&table);
-		address.push_back(std::move(key));
-		if (!Matches(DescribeSetting(id), address)) {
-			qFatal("Settings reader used descriptor %d at the wrong TOML path", int(id));
-		}
-		auto read = SettingRead{ id, std::move(address), node != nullptr };
+		auto address = traceAddress(table, std::move(key), id);
+		if (!address) return;
+		auto read = SettingRead{ id, std::move(*address), node != nullptr };
 		if (node) {
 			const auto &source = node->source();
 			read.sourcePath = source.path ? Text(*source.path) : QString();
 			read.line = int(source.begin.line);
 			read.column = int(source.begin.column);
 		}
-		_reads->push_back(std::move(read));
+		_trace->reads.push_back(std::move(read));
 	}
 
 	const toml::table &_table;
 	std::vector<QString> &_readRoots;
-	std::vector<SettingRead> *_reads;
+	ParseResult *_trace;
 	std::unordered_map<const toml::table*, SettingAddress> _addresses;
 };
 
@@ -3071,7 +3096,7 @@ namespace {
 		const toml::table &table,
 		bool trace = false) {
 	auto result = ParseResult();
-	const auto root = SettingsReader{ table, result.readRoots, trace ? &result.reads : nullptr };
+	const auto root = SettingsReader{ table, result.readRoots, trace ? &result : nullptr };
 
 	result.settings.version = ReadVersion(root, result.warnings);
 	result.settings.notifications = ReadNotifications(root, result.warnings);

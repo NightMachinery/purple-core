@@ -156,7 +156,11 @@ CompileStatus=0
 for Source in "${Sources[@]}"; do
     Object="$ObjectPath/$(basename "$Source" .cpp).o"
     Objects+=("$Object")
-    clang++ "${Flags[@]}" -c -o "$Object" "$RepoPath/$Source" &
+    SourceFlags=()
+    if [ "$Source" = purple/purple_settings.cpp ]; then
+        SourceFlags=(-DPURPLE_SETTINGS_STRICT_TRACE)
+    fi
+    clang++ "${Flags[@]}" "${SourceFlags[@]}" -c -o "$Object" "$RepoPath/$Source" &
     Pids+=($!)
     if [ "${#Pids[@]}" -ge "$Jobs" ]; then
         wait "${Pids[0]}" || CompileStatus=1
@@ -168,6 +172,45 @@ for Pid in "${Pids[@]}"; do
 done
 if [ "$CompileStatus" != 0 ]; then
     exit "$CompileStatus"
+fi
+
+# Optional negative probes keep descriptor and index mutations in scratch.
+# Ordinary fixture builds already use the strict trace check above.
+if [ "${PURPLE_SETTINGS_TRACE_FAULT_TESTS:-0}" = 1 ]; then
+    FaultPath="$BuildPath/trace-faults"
+    mkdir -p "$FaultPath/purple"
+    sed 's/|schedule\.rulesets\.\[\]\.rules\.\[\]\.days//' \
+        "$RepoPath/purple/purple_setting_keys.inc" > "$FaultPath/purple/purple_setting_keys.inc"
+    sed 's/_addresses.emplace(table, address);/if (address.size() != 5) _addresses.emplace(table, address);/' \
+        "$RepoPath/purple/purple_settings.cpp" > "$FaultPath/unindexed.cpp"
+    TraceObjects=(
+        "$ObjectPath/purple_settings_edit.o"
+        "$ObjectPath/purple_media_reply.o"
+        "$ObjectPath/purple_peer_token.o"
+    )
+    clang++ "${Flags[@]}" -c "$RepoPath/tests/test_settings_editor.cpp" -o "$FaultPath/probe.o"
+    for Fault in descriptor unindexed strict; do
+        FaultFlags=()
+        FaultSource="$RepoPath/purple/purple_settings.cpp"
+        case "$Fault" in
+            descriptor) FaultFlags=(-I"$FaultPath");;
+            unindexed) FaultSource="$FaultPath/unindexed.cpp";;
+            strict) FaultFlags=(-I"$FaultPath" -DPURPLE_SETTINGS_STRICT_TRACE);;
+        esac
+        clang++ "${FaultFlags[@]}" "${Flags[@]}" "$FaultSource" "$FaultPath/probe.o" \
+            "${TraceObjects[@]}" "${LinkFlags[@]}" -o "$FaultPath/$Fault"
+        if [ "$Fault" = strict ]; then
+            if (ulimit -c 0; "$FaultPath/$Fault" --check-incomplete-trace) > "$FaultPath/strict.log" 2>&1; then
+                echo "The strict trace unexpectedly accepted the descriptor fault." >&2
+                exit 1
+            fi
+            command grep -q 'descriptor does not match the TOML path' "$FaultPath/strict.log"
+            echo "Strict trace rejected the descriptor fault."
+        else
+            echo "Production trace fault probe ($Fault):"
+            "$FaultPath/$Fault" --check-incomplete-trace
+        fi
+    done
 fi
 
 Status=0
