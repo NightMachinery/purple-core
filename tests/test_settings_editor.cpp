@@ -56,6 +56,11 @@ overrides.hide_scope = "keep_in_folder"
 suggestions.hide_invisible_p = false
 sync.send_after_save_p = true
 playback.after_voice = "resume_music"
+archive.days = 90
+archive.timed_download = "on_open"
+archive.days_by_class.direct = 30
+archive.timed_download_by_class.bot = "off"
+archive.chats."user:17" = {ordinary_on_arrival = true, timed_download = "off"}
 [[schedule.rulesets]]
 name = "Weekends"
 [[schedule.rulesets.rules]]

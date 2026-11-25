@@ -8,6 +8,7 @@ option) any later version.
 #pragma once
 
 #include "purple/purple_types.h"
+#include "purple/purple_archive_v2.h"
 #include "purple/purple_media_reply.h"
 
 #include <QtCore/QString>
@@ -1165,6 +1166,7 @@ struct Settings {
 	Playback playback;
 	Recording recording;
 	MediaReplySettings mediaReply;
+	ArchiveV2::Policy archive;
 
 	// [devices], in file order.
 	std::vector<DeviceLabel> devices;
@@ -1235,6 +1237,7 @@ enum class SettingsInactiveReason : uchar {
 	AppWide,
 	UndefinedGlobalList,
 	FollowListMembers,
+	OtherAccount,
 };
 
 struct SettingsInactiveKey {

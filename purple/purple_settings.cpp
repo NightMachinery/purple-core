@@ -2401,6 +2401,9 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"list_order"_q, SettingScope::AppWide, {}, false, true },
 		{ u"notifications"_q, SettingScope::PerAccount },
 		{ u"media_reply"_q, SettingScope::PerAccount },
+		{ u"archive"_q, SettingScope::AppWide, {
+			{ u"archive"_q, u"chats"_q, SettingScope::PerAccount },
+		} },
 		{ u"last_seen"_q, SettingScope::PerAccount, {
 			{ u"last_seen"_q, u"trade_remember"_q, SettingScope::AppWide },
 			{ u"last_seen"_q, u"trade_cooldown"_q, SettingScope::AppWide },
@@ -2508,6 +2511,9 @@ SettingScope SettingsScope(
 		return *exception;
 	}
 	const auto &root = table.empty() ? key : table.front();
+	if (root == u"archive"_q && table.size() > 1 && table[1] == u"chats"_q) {
+		return SettingScope::PerAccount;
+	}
 	for (const auto &entry : SettingsScopeRegistry()) {
 		if (entry.name != root) {
 			continue;
@@ -3092,6 +3098,110 @@ bool PreviewAlways(
 
 namespace {
 
+constexpr auto kArchiveClasses = std::array{
+	std::pair{ SettingId::ArchiveDirectDays, SettingId::ArchiveDirectTimed },
+	std::pair{ SettingId::ArchiveBotDays, SettingId::ArchiveBotTimed },
+	std::pair{ SettingId::ArchiveGroupDays, SettingId::ArchiveGroupTimed },
+	std::pair{ SettingId::ArchiveChannelDays, SettingId::ArchiveChannelTimed },
+};
+
+ArchiveV2::Policy ReadArchiveV2(const SettingsReader &root, std::vector<QString> &warnings) {
+	using ArchiveV2::TimedDownload;
+	auto result = ArchiveV2::Policy();
+	const auto invalid = [&](SettingId id, const toml::node &node, const QString &expected) {
+		result.valid = false;
+		warnings.push_back(u"archive: '%1' requires %2 (%3)."_q
+			.arg(Text(KeyName(id)), expected, At(node)));
+	};
+	const auto readTable = [&](SettingId id, const toml::node *node) -> const toml::table* {
+		if (!node || node->is_table()) return node ? node->as_table() : nullptr;
+		invalid(id, *node, u"a table"_q);
+		return nullptr;
+	};
+	const auto archive = readTable(SettingId::Archive, root.get(SettingId::Archive));
+	if (!archive) return result;
+	const auto number = [&](const toml::table &table, SettingId id, int low, int high) -> std::optional<int> {
+		const auto node = root.get(table, id);
+		if (!node) return std::nullopt;
+		if (const auto value = node->as_integer(); value && value->get() >= low && value->get() <= high) {
+			return int(value->get());
+		}
+		invalid(id, *node, u"a whole number in %1..%2"_q.arg(low).arg(high));
+		return std::nullopt;
+	};
+	const auto timed = [&](const toml::table &table, SettingId id) -> std::optional<TimedDownload> {
+		const auto node = root.get(table, id);
+		if (!node) return std::nullopt;
+		if (const auto text = node->as_string()) {
+			if (text->get() == "off") return TimedDownload::Off;
+			if (text->get() == "on_open") return TimedDownload::OnOpen;
+			if (text->get() == "on_arrival") {
+				warnings.push_back(u"archive: '%1' on_arrival requires the two-account receipt gate; using on_open (%2)."_q
+					.arg(Text(KeyName(id)), At(*node)));
+				return TimedDownload::OnOpen;
+			}
+		}
+		invalid(id, *node, u"off or on_open"_q);
+		return std::nullopt;
+	};
+	const auto subtable = [&](SettingId id) { return readTable(id, root.get(*archive, id)); };
+	result.days = number(*archive, SettingId::ArchiveDays, 1, 36500).value_or(result.days);
+	result.totalMiB = number(*archive, SettingId::ArchiveTotal, 16, 65536).value_or(result.totalMiB);
+	result.timedMiB = number(*archive, SettingId::ArchiveTimed, 0, 65536).value_or(result.timedMiB);
+	result.ordinaryFileMiB = number(*archive, SettingId::ArchiveOrdinaryLimit, 1, result.totalMiB)
+		.value_or(result.ordinaryFileMiB);
+	result.timed = timed(*archive, SettingId::ArchiveTimedDownload);
+	const auto days = subtable(SettingId::ArchiveDaysByClass);
+	const auto modes = subtable(SettingId::ArchiveTimedByClass);
+	for (auto i = size_t(0); i != kArchiveClasses.size(); ++i) {
+		const auto [day, mode] = kArchiveClasses[i];
+		if (days) result.classDays[i] = number(*days, day, 1, 36500);
+		if (modes) result.classTimed[i] = timed(*modes, mode);
+	}
+	if (const auto chats = subtable(SettingId::ArchiveChats)) {
+		for (const auto &[key, node] : root.entries(*chats, SettingId::ArchiveChat)) {
+			const auto name = Text(key.str());
+			const auto peer = ParsePeerToken(name);
+			const auto table = node.as_table();
+			if (!table || !peer || !peer->id || PeerTokenText(*peer) != name) {
+				invalid(SettingId::ArchiveChats, node, u"a table for a canonical typed chat identity"_q);
+				continue;
+			}
+			auto &chat = result.chats[name];
+			if (const auto value = root.get(*table, SettingId::ArchiveOrdinaryArrival)) {
+				if (const auto flag = value->as_boolean()) chat.ordinaryOnArrival = flag->get();
+				else invalid(SettingId::ArchiveOrdinaryArrival, *value, u"true or false"_q);
+			}
+			chat.timed = timed(*table, SettingId::ArchiveTimedDownload);
+		}
+	}
+	return result;
+}
+
+QVariant ArchiveV2Value(const ArchiveV2::Policy &policy, const SettingAddress &address, SettingId id) {
+	using Kind = ArchiveV2::ChatClass;
+	switch (id) {
+	case SettingId::ArchiveDays: return policy.days;
+	case SettingId::ArchiveTotal: return policy.totalMiB;
+	case SettingId::ArchiveTimed: return policy.timedMiB;
+	case SettingId::ArchiveOrdinaryLimit: return policy.ordinaryFileMiB;
+	case SettingId::ArchiveTimedDownload:
+		return ArchiveV2::TimedName(policy.timedFor(Kind::Unknown,
+			address.size() == 4 ? std::get<QString>(address[2]) : QString()).download);
+	case SettingId::ArchiveOrdinaryArrival: {
+		const auto chat = policy.chats.find(std::get<QString>(address[2]));
+		return chat != policy.chats.end() && chat->second.ordinaryOnArrival;
+	}
+	default: break;
+	}
+	for (auto i = size_t(0); i != kArchiveClasses.size(); ++i) {
+		const auto [day, mode] = kArchiveClasses[i];
+		if (id == day) return policy.daysFor(Kind(i));
+		if (id == mode) return ArchiveV2::TimedName(policy.timedFor(Kind(i)).download);
+	}
+	return {};
+}
+
 [[nodiscard]] ParseResult ReadSettingsTree(
 		const toml::table &table,
 		bool trace = false) {
@@ -3100,6 +3210,7 @@ namespace {
 
 	result.settings.version = ReadVersion(root, result.warnings);
 	result.settings.notifications = ReadNotifications(root, result.warnings);
+	result.settings.archive = ReadArchiveV2(root, result.warnings);
 
 	if (const auto premium = root.get(SettingId::Premium)) {
 		if (const auto table = premium->as_table()) {
@@ -3314,6 +3425,9 @@ QVariant EffectiveSettingValue(
 		const SettingAddress &address) {
 	const auto descriptor = FindSettingDescriptor(address);
 	if (!descriptor) return {};
+	if (address.front() == SettingAddressPart(u"archive"_q)) {
+		return ArchiveV2Value(settings.archive, address, descriptor->id);
+	}
 	switch (descriptor->id) {
 	case SettingId::Version: return settings.version;
 	case SettingId::ScheduleEnabled: return settings.schedule.enabled;
@@ -3713,7 +3827,16 @@ LayerSettingsResult LayerSettings(
 		return result;
 	}
 	RemoveInheritedFileLocal(merged.table(), {});
-	if (globalPath != accountPath) merged.table().erase("media_reply");
+	if (globalPath != accountPath) {
+		merged.table().erase("media_reply");
+		if (const auto archive = merged.table()["archive"].as_table()) {
+			if (const auto chats = archive->get("chats")) {
+				result.inactive.push_back({ LayerKeySource({ u"archive"_q }, u"chats"_q, *chats),
+					SettingsInactiveReason::OtherAccount });
+				archive->erase("chats");
+			}
+		}
+	}
 	const auto &globalSettings = result.global.usedGood
 		? result.global.good->parsed.settings
 		: result.global.current.parsed.settings;

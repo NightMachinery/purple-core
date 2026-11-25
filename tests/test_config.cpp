@@ -16537,6 +16537,105 @@ void TestConfigImpactReviewFixes() {
 	CHECK(!impact.dangerous);
 }
 
+void TestArchiveV2PolicyAndReduction() {
+	using namespace Purple;
+	using namespace Purple::ArchiveV2;
+	Begin("archive v2 policy, account layers and event reduction");
+	const auto defaults = ParseSettings({}, u"archive-fixture.toml"_q).settings.archive;
+	CHECK(defaults.valid);
+	CHECK(defaults.daysFor(ChatClass::Unknown) == 90);
+	CHECK(defaults.totalMiB == 512 && defaults.timedMiB == 256 && defaults.ordinaryFileMiB == 16);
+	CHECK(defaults.timedFor(ChatClass::Direct).download == TimedDownload::OnOpen);
+	CHECK(defaults.timedFor(ChatClass::Direct).source == PolicySource::BuiltIn);
+
+	const auto global = uR"toml(
+[archive]
+days = 91
+total_mib = 16
+timed_media_mib = 65536
+ordinary_file_mib = 11
+timed_download = "on_arrival"
+[archive.days_by_class]
+bot = 1
+channel = 36500
+[archive.timed_download_by_class]
+bot = "off"
+channel = "on_arrival"
+[archive.chats."user:17"]
+ordinary_on_arrival = true
+timed_download = "off"
+)toml"_q;
+	const auto own = uR"toml(
+[archive]
+days = 10
+timed_media_mib = 0
+[archive.chats."user:17"]
+timed_download = "on_arrival"
+[archive.chats."chat:12"]
+ordinary_on_arrival = true
+)toml"_q;
+	const auto first = LayerSettings(global, u"global.toml"_q, own, u"one.toml"_q, { .traceReads = true });
+	const auto second = LayerSettings(global, u"global.toml"_q, {}, u"two.toml"_q, { .traceReads = true });
+	const auto &policy = first.effective.settings.archive;
+	CHECK(policy.valid && policy.totalMiB == 16 && policy.timedMiB == 65536 && policy.ordinaryFileMiB == 11);
+	CHECK(policy.daysFor(ChatClass::Bot) == 1 && policy.daysFor(ChatClass::Channel) == 36500);
+	CHECK(policy.daysFor(ChatClass::Direct) == 91);
+	CHECK(!first.effective.traceIncomplete && !second.effective.traceIncomplete);
+	CHECK(policy.timedFor(ChatClass::Bot, u"user:17"_q).source == PolicySource::Chat);
+	CHECK(policy.timedFor(ChatClass::Bot, u"user:17"_q).download == TimedDownload::OnOpen);
+	CHECK(policy.timedFor(ChatClass::Bot, u"user:18"_q).download == TimedDownload::Off);
+	CHECK(policy.timedFor(ChatClass::Bot, u"user:18"_q).source == PolicySource::Class);
+	CHECK(policy.timedFor(ChatClass::Unknown).source == PolicySource::Global);
+	CHECK(!policy.chats.at(u"user:17"_q).ordinaryOnArrival);
+	CHECK(policy.chats.at(u"chat:12"_q).ordinaryOnArrival);
+	CHECK(second.effective.settings.archive.chats.empty());
+	CHECK(first.global.current.parsed.settings.archive.chats.at(u"user:17"_q).ordinaryOnArrival);
+	CHECK(WarnsAbout(first.global.current.parsed, u"requires the two-account receipt gate"_q));
+	CHECK(WarnsAbout(first.account.current.parsed, u"using on_open"_q));
+	CHECK(EffectiveSettingValue(first.effective.settings, {
+		u"archive"_q, u"timed_download_by_class"_q, u"bot"_q }).toString() == u"off"_q);
+	CHECK(SettingsScope(u"archive.chats.\"user:17\""_q, u"timed_download"_q) == SettingScope::PerAccount);
+	CHECK(SettingsScope(u"archive.days_by_class"_q, u"channel"_q) == SettingScope::AppWide);
+	const auto invalid = ParseSettings(uR"toml(
+[archive]
+days = 1.0
+total_mib = 16
+timed_media_mib = 65537
+ordinary_file_mib = 17
+[archive.chats."user:001"]
+ordinary_on_arrival = 1
+)toml"_q, u"invalid.toml"_q);
+	CHECK(invalid.ok() && !invalid.settings.archive.valid);
+	CHECK(invalid.settings.archive.chats.empty());
+	CHECK(WarnsAbout(invalid, u"requires a whole number"_q));
+	const auto timedOff = ParseSettings(u"[archive]\ntimed_media_mib = 0\n"_q, u"zero.toml"_q);
+	CHECK(timedOff.settings.archive.valid && timedOff.settings.archive.timedMiB == 0);
+
+	CHECK(Reduce({}, Observation::Baseline, "A", false, false, false) == Mutation::Append);
+	CHECK(Reduce(Head{ MessageStatus::Live, "A" }, Observation::Baseline, "A", false, false, false)
+		== Mutation::Ignore);
+	CHECK(Reduce(Head{ MessageStatus::Live, "A" }, Observation::Baseline, "A", false, true, false)
+		== Mutation::FillMissing);
+	CHECK(Reduce({}, Observation::Edit, "B", false, false, true) == Mutation::AppendWithPreimage);
+	CHECK(Reduce(Head{ MessageStatus::Live, "A" }, Observation::Edit, "B", false, false, false)
+		== Mutation::Append);
+	CHECK(Reduce(Head{ MessageStatus::Live, "B" }, Observation::Edit, "A", false, false, false)
+		== Mutation::Append);
+	CHECK(Reduce(Head{ MessageStatus::Live, "B" }, Observation::Edit, "A", true, false, false)
+		== Mutation::Ignore);
+	CHECK(Reduce(Head{ MessageStatus::Live, "A" }, Observation::Edit, "A", false, false, false)
+		== Mutation::Ignore);
+	CHECK(Reduce({}, Observation::Delete, {}, false, false, false) == Mutation::End);
+	CHECK(Reduce(Head{ MessageStatus::Deleted, "A" }, Observation::Baseline, "B", false, true, false)
+		== Mutation::Ignore);
+	const auto dm = MessageIdentity{ { PeerTokenKind::User, 17 }, 5 };
+	const auto channel = MessageIdentity{ { PeerTokenKind::Channel, 18 }, 5 };
+	const auto group = MessageIdentity{ { PeerTokenKind::Chat, 19 }, 5 };
+	CHECK(ResolveDelete(std::array{ dm, channel }, 5) == dm);
+	CHECK(!ResolveDelete(std::array{ dm, channel, group }, 5));
+	CHECK(!ResolveDelete(std::array{ dm, channel }, 6));
+}
+
 int main() {
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
@@ -16640,6 +16739,7 @@ int main() {
 	TestPresetHotkeys();
 	TestOverrides();
 	TestSuggestionsAndArchive();
+	TestArchiveV2PolicyAndReduction();
 	TestAddStoryButton();
 	TestSyncAndRecommended();
 	TestPlayback();
