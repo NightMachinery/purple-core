@@ -9,6 +9,10 @@ It is a repository of its own because two apps need exactly this code and
 nothing around it. Every policy in the Work Mode spec is a rule about data, and
 rules about data are far easier to prove outside a running app than inside one.
 
+The Desktop privacy cover reads an ordered list from
+`privacy_screen.world_clocks` in app-wide settings. Each entry has an IANA
+`zone` and may specify a public `label`. Weather preferences are device-local.
+
 ## Account identity and local choices
 
 The account-key and device-local TOML codecs are covered by the standalone

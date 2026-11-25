@@ -16537,7 +16537,26 @@ void TestConfigImpactReviewFixes() {
 	CHECK(!impact.dangerous);
 }
 
+void TestPrivacyWorldClocks() {
+	const auto config = Purple::ParseSettings(QStringLiteral(R"(
+[privacy_screen]
+world_clocks = [
+  { zone = "Asia/Tehran", label = "Tehran" },
+  { zone = "Not/AZone" },
+  { zone = "Asia/Kathmandu" },
+]
+)"), {});
+	CHECK(config.ok());
+	CHECK(config.settings.worldClocks.size() == 2);
+	if (config.settings.worldClocks.size() == 2) {
+		CHECK(config.settings.worldClocks[0].label == QStringLiteral("Tehran"));
+		CHECK(config.settings.worldClocks[1].zone == QStringLiteral("Asia/Kathmandu"));
+	}
+	CHECK(!config.warnings.empty());
+}
+
 int main() {
+	TestPrivacyWorldClocks();
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
 	TestSetAccountWorkModeSplice();

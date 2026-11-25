@@ -1139,6 +1139,12 @@ struct DeviceLabel {
 	friend bool operator==(const DeviceLabel &, const DeviceLabel &) = default;
 };
 
+struct WorldClock {
+	QString zone;
+	QString label;
+	friend bool operator==(const WorldClock &, const WorldClock &) = default;
+};
+
 struct Settings {
 	// What the file says it is, as written. A file with no `version' at all is
 	// one - every file written before the key existed is - and that is read in
@@ -1162,6 +1168,7 @@ struct Settings {
 	Sync sync;
 	LastSeen lastSeen;
 	ScreenTime screenTime;
+	std::vector<WorldClock> worldClocks;
 	Playback playback;
 	Recording recording;
 	MediaReplySettings mediaReply;

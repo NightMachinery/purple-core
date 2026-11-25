@@ -8,6 +8,7 @@ option) any later version.
 #include "purple/purple_settings.h"
 
 #include <QtCore/QStringList>
+#include <QtCore/QTimeZone>
 
 #include <algorithm>
 #include <functional>
@@ -2406,6 +2407,7 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 			{ u"last_seen"_q, u"trade_cooldown"_q, SettingScope::AppWide },
 		} },
 		{ u"premium"_q, SettingScope::AppWide },
+		{ u"privacy_screen"_q, SettingScope::AppWide },
 		{ u"lists"_q, SettingScope::AppWide, {
 			{ u"lists.*"_q, u"members"_q, SettingScope::PerAccount },
 		} },
@@ -3092,6 +3094,45 @@ bool PreviewAlways(
 
 namespace {
 
+std::vector<WorldClock> ReadWorldClocks(
+		const SettingsReader &root,
+		std::vector<QString> &warnings) {
+	auto result = std::vector<WorldClock>();
+	const auto node = root.get(SettingId::PrivacyScreen);
+	if (!node) {
+		return result;
+	}
+	const auto table = node->as_table();
+	if (!table) {
+		warnings.push_back(u"privacy_screen should be a table (%1)."_q.arg(At(*node)));
+		return result;
+	}
+	const auto value = root.get(*table, SettingId::WorldClocks);
+	if (!value) {
+		return result;
+	}
+	const auto array = value->as_array();
+	if (!array) {
+		warnings.push_back(u"privacy_screen.world_clocks should be an array (%1)."_q.arg(At(*value)));
+		return result;
+	}
+	for (const auto &entry : *array) {
+		const auto fields = entry.as_table();
+		const auto context = u"privacy_screen.world_clocks"_q;
+		const auto zone = fields
+			? ReadString(root, *fields, SettingId::WorldClockZone, context, warnings)
+			: std::nullopt;
+		if (!zone || !QTimeZone::isTimeZoneIdAvailable(zone->toUtf8())) {
+			warnings.push_back(u"World clock needs a valid IANA time zone (%1)."_q.arg(At(entry)));
+			continue;
+		}
+		auto label = ReadString(root, *fields, SettingId::WorldClockLabel, context, warnings
+		).value_or(QString()).simplified();
+		result.push_back({ *zone, label.left(80) });
+	}
+	return result;
+}
+
 [[nodiscard]] ParseResult ReadSettingsTree(
 		const toml::table &table,
 		bool trace = false) {
@@ -3154,6 +3195,7 @@ namespace {
 	result.settings.sync = ReadSync(root, result.warnings);
 	result.settings.lastSeen = ReadLastSeen(root, result.warnings);
 	result.settings.screenTime = ReadScreenTime(root, result.warnings);
+	result.settings.worldClocks = ReadWorldClocks(root, result.warnings);
 	result.settings.playback = ReadPlayback(root, result.warnings);
 	result.settings.recording = ReadRecording(root, result.warnings);
 	result.settings.mediaReply = ReadMediaReply(root, result.warnings);
