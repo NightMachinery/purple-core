@@ -3128,7 +3128,10 @@ std::vector<WorldClock> ReadWorldClocks(
 		}
 		auto label = ReadString(root, *fields, SettingId::WorldClockLabel, context, warnings
 		).value_or(QString()).simplified();
-		result.push_back({ *zone, label.left(80) });
+		label = label.left(80);
+		root.resolve(*fields, SettingId::WorldClockZone, u"Privacy cover"_q, *zone);
+		root.resolve(*fields, SettingId::WorldClockLabel, u"Privacy cover"_q, label);
+		result.push_back({ *zone, std::move(label) });
 	}
 	return result;
 }
