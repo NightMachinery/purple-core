@@ -12,6 +12,7 @@ option) any later version.
 // free of tdesktop dependencies, so they compile straight into this harness.
 // Run with purple/test_config.sh.
 
+#include "purple/purple_archive_v2_media.h"
 #include "purple/purple_engine.h"
 #include "purple/purple_account_files.h"
 #include "purple/purple_config_sync.h"
@@ -16636,6 +16637,26 @@ ordinary_on_arrival = 1
 	CHECK(!ResolveDelete(std::array{ dm, channel }, 6));
 }
 
+void TestArchiveV2MediaPolicy() {
+	using namespace Purple;
+	using namespace Purple::ArchiveV2;
+	Begin("archive v2 timed whole-file gate runs before any request");
+	auto policy = Policy();
+	auto facts = MediaFacts{ .kind = MediaKind::Photo, .trigger = MediaTrigger::Arrival,
+		.timed = true, .current = true, .complete = true, .reference = true, .size = 128 };
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).action == MediaAction::Describe);
+	facts.trigger = MediaTrigger::ExplicitOpen;
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).action == MediaAction::Adopt);
+	facts.trigger = MediaTrigger::WholeFileAvailable;
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).action == MediaAction::Describe);
+	facts.admitted = true;
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).action == MediaAction::Adopt);
+	policy.timed = TimedDownload::Off;
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).action == MediaAction::Describe);
+	facts.current = false;
+	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).reason == MediaReason::ScopeRetired);
+}
+
 int main() {
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
@@ -16740,6 +16761,7 @@ int main() {
 	TestOverrides();
 	TestSuggestionsAndArchive();
 	TestArchiveV2PolicyAndReduction();
+	TestArchiveV2MediaPolicy();
 	TestAddStoryButton();
 	TestSyncAndRecommended();
 	TestPlayback();
