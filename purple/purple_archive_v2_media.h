@@ -7,7 +7,8 @@ namespace Purple::ArchiveV2 {
 enum class MediaKind { Photo, Video, Round, Voice, Other };
 enum class MediaTrigger { Arrival, ExplicitOpen, WholeFileAvailable };
 enum class MediaAction { Describe, Adopt, Request };
-enum class MediaReason { Eligible, Policy, ScopeRetired, NoSource, FileLimit, Allowance };
+enum class MediaReason { Eligible, Policy, ScopeRetired, NoSource, FileLimit, Allowance, QueueFull };
+inline constexpr auto kMediaQueue = 32;
 
 struct MediaFacts {
 	MediaKind kind = MediaKind::Other;
