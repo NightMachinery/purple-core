@@ -1186,6 +1186,12 @@ struct Settings {
 	friend bool operator==(const Settings &, const Settings &) = default;
 };
 
+struct ListReferenceCaseFix {
+	size_t warning = 0;
+	SettingAddress address;
+	QString replacement;
+};
+
 // Everything recoverable is a warning and leaves usable settings behind; only
 // a TOML syntax error sets `error', because nothing else leaves the file
 // without something meaningful to run on. See docs/purple/config.md.
@@ -1197,6 +1203,7 @@ struct ParseResult {
 	std::vector<SettingRead> reads;
 	// Trace coverage is partial. The parsed settings and warnings are usable.
 	bool traceIncomplete = false;
+	std::vector<ListReferenceCaseFix> listReferenceCaseFixes;
 
 	[[nodiscard]] bool ok() const {
 		return error.isEmpty();

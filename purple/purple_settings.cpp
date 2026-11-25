@@ -121,6 +121,18 @@ public:
 
 	[[nodiscard]] bool tracing() const { return _trace != nullptr; }
 
+	void listReferenceCaseFix(
+			const toml::table &table,
+			size_t warning,
+			const QString &name) const {
+		if (_trace) {
+			const auto id = SettingId::EntryList;
+			if (auto address = traceAddress(table, Text(KeyName(id)), id)) {
+				_trace->listReferenceCaseFixes.push_back({ warning, std::move(*address), name });
+			}
+		}
+	}
+
 	void resolve(
 			const toml::table &table,
 			SettingId id,
@@ -629,10 +641,12 @@ class Expander final {
 public:
 	Expander(
 		const SettingsReader &root,
+		const std::vector<List> &lists,
 		SetTables listSets,
 		SetTables folderSets,
 		std::vector<QString> &warnings)
 	: _root(root)
+	, _lists(lists)
 	, _listSets(std::move(listSets))
 	, _folderSets(std::move(folderSets))
 	, _warnings(warnings) {
@@ -680,13 +694,40 @@ private:
 		const QString &context,
 		QStringList &visited,
 		std::vector<PresetFolder> &out);
+	void warnUnknownList(const toml::table &table, const QString &name, const QString &context);
 
 	const SettingsReader &_root;
+	const std::vector<List> &_lists;
 	SetTables _listSets;
 	SetTables _folderSets;
 	std::vector<QString> &_warnings;
 
 };
+
+void Expander::warnUnknownList(
+		const toml::table &table,
+		const QString &name,
+		const QString &context) {
+	auto matches = QStringList();
+	for (const auto &list : _lists) {
+		if (list.name == name) {
+			return;
+		}
+		if (!list.name.compare(name, Qt::CaseInsensitive)) {
+			matches.push_back(list.name);
+		}
+	}
+	auto warning = u"%1: names list '%2', which has no [lists.%2] table, so it "
+		"claims nothing."_q.arg(context, name);
+	if (matches.size() == 1) {
+		_root.listReferenceCaseFix(table, _warnings.size(), matches.front());
+		warning += u" List names are case-sensitive. Use '%1'."_q.arg(matches.front());
+	} else if (!matches.isEmpty()) {
+		warning += u" List names are case-sensitive. Existing matches are '%1'."_q
+			.arg(matches.join(u"', '"_q));
+	}
+	_warnings.push_back(std::move(warning));
+}
 
 const toml::array *Expander::reference(
 		const toml::node &element,
@@ -763,6 +804,7 @@ void Expander::expandLists(
 			}
 			auto entry = ListEntry();
 			entry.list = *name;
+			warnUnknownList(*table, entry.list, context);
 			entry.show = ReadShowMode(_root, *table, inner, _warnings);
 			const auto notify = view ? SettingId::ViewEntryNotify : SettingId::EntryNotify;
 			entry.notify = ReadBool(_root, *table, notify, inner, _warnings);
@@ -1015,27 +1057,8 @@ void Expander::expandFolders(
 	return result;
 }
 
-void WarnUnknownLists(
-		const std::vector<ListEntry> &entries,
-		const std::vector<List> &lists,
-		const QString &context,
-		std::vector<QString> &warnings) {
-	for (const auto &entry : entries) {
-		const auto known = std::any_of(lists.begin(), lists.end(), [&](
-				const List &list) {
-			return list.name == entry.list;
-		});
-		if (!known) {
-			warnings.push_back(
-				u"%1: names list '%2', which has no [lists.%2] table, so it "
-				"claims nothing."_q.arg(context, entry.list));
-		}
-	}
-}
-
 [[nodiscard]] std::vector<Preset> ReadPresets(
 		const SettingsReader &root,
-		const std::vector<List> &lists,
 		Expander &expander,
 		std::vector<QString> &warnings) {
 	auto result = std::vector<Preset>();
@@ -1131,7 +1154,6 @@ void WarnUnknownLists(
 					.arg(context, At(*order)));
 			}
 		}
-		WarnUnknownLists(preset.listOrder, lists, context, warnings);
 
 		if (const auto folders = root.get(*table, SettingId::PresetFolders)) {
 			if (const auto array = folders->as_array()) {
@@ -1142,13 +1164,6 @@ void WarnUnknownLists(
 			}
 		}
 		preset.views = ReadViews(root, *table, expander, context, warnings);
-		for (const auto &view : preset.views) {
-			WarnUnknownLists(
-				view.listOrder,
-				lists,
-				u"%1 view '%2'"_q.arg(context, view.name),
-				warnings);
-		}
 
 		// A view showing a chat the preset has taken out of the app entirely
 		// is not a preference, it is a crash: tdesktop asserts that being in a
@@ -3175,12 +3190,12 @@ std::vector<WorldClock> ReadWorldClocks(
 
 	auto expander = Expander(
 		root,
+		result.settings.lists,
 		ReadSets(root, SettingId::ListSets, SettingId::ListSetObject, SettingId::ListSetOrder, result.warnings),
 		ReadSets(root, SettingId::FolderSets, SettingId::FolderSetObject, SettingId::FolderSetOrder, result.warnings),
 		result.warnings);
 	result.settings.presets = ReadPresets(
 		root,
-		result.settings.lists,
 		expander,
 		result.warnings);
 	result.settings.schedule = ReadSchedule(
@@ -3771,6 +3786,7 @@ LayerSettingsResult LayerSettings(
 		result);
 	result.effective = ReadSettingsTree(merged.table(), options.traceReads);
 	result.effective.warnings.clear();
+	result.effective.listReferenceCaseFixes.clear();
 	return result;
 }
 
