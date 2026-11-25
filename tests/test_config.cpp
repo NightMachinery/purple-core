@@ -315,6 +315,41 @@ void TestPresets() {
 	CHECK(strict->views.empty());
 }
 
+void TestListReferenceCase() {
+	Begin("case-sensitive list references");
+	const auto text = uR"(
+[lists.Friends]
+members = [1]
+[lists.Team]
+[lists.TEAM]
+[list_sets.shared]
+list_order = [{ list = 'FRIENDS' }]
+[presets.work]
+list_order = [{ list = 'Friends' }, { list = 'team' }, "*shared"]
+[[presets.work.views]]
+name = "Lunch"
+list_order = [{ list = 'friends' }]
+)"_q;
+	const auto parsed = Purple::ParseSettingsWithTrace(text, u"fixture.toml"_q);
+	CHECK(parsed.ok());
+	CHECK(parsed.settings.list(u"Friends"_q));
+	CHECK(!parsed.settings.list(u"friends"_q));
+	const auto work = parsed.settings.preset(u"work"_q);
+	CHECK(work && !work->listOrder.empty() && work->listOrder.front().list == u"Friends"_q);
+	CHECK_EQ(parsed.listReferenceCaseFixes.size(), size_t(2));
+	for (const auto &fix : parsed.listReferenceCaseFixes) {
+		CHECK_EQ(fix.replacement, u"Friends"_q);
+		CHECK(fix.warning < parsed.warnings.size() && parsed.warnings[fix.warning].contains(u"Use 'Friends'"_q));
+		const auto descriptor = Purple::FindSettingDescriptor(fix.address);
+		CHECK(descriptor && descriptor->id == Purple::SettingId::EntryList);
+	}
+	CHECK(std::any_of(parsed.warnings.begin(), parsed.warnings.end(), [](const QString &warning) {
+		return warning.contains(u"names list 'team'"_q) && warning.contains(u"'Team'"_q)
+			&& warning.contains(u"'TEAM'"_q);
+	}));
+	CHECK(Purple::ParseSettings(text, {}).listReferenceCaseFixes.empty());
+}
+
 void TestPresetPolicies() {
 	Begin("preset policies");
 
@@ -16657,7 +16692,26 @@ void TestArchiveV2MediaPolicy() {
 	CHECK(DecideMedia(policy, ChatClass::Bot, u"user:17"_q, facts).reason == MediaReason::ScopeRetired);
 }
 
+void TestPrivacyWorldClocks() {
+	const auto config = Purple::ParseSettings(QStringLiteral(R"(
+[privacy_screen]
+world_clocks = [
+  { zone = "Asia/Tehran", label = "Tehran" },
+  { zone = "Not/AZone" },
+  { zone = "Asia/Kathmandu" },
+]
+)"), {});
+	CHECK(config.ok());
+	CHECK(config.settings.worldClocks.size() == 2);
+	if (config.settings.worldClocks.size() == 2) {
+		CHECK(config.settings.worldClocks[0].label == QStringLiteral("Tehran"));
+		CHECK(config.settings.worldClocks[1].zone == QStringLiteral("Asia/Kathmandu"));
+	}
+	CHECK(!config.warnings.empty());
+}
+
 int main() {
+	TestPrivacyWorldClocks();
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
 	TestSetAccountWorkModeSplice();
@@ -16702,6 +16756,7 @@ int main() {
 	TestLists();
 	TestKinds();
 	TestPresets();
+	TestListReferenceCase();
 	TestPresetPolicies();
 	TestSpread();
 	TestFolderSelection();

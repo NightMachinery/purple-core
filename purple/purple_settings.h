@@ -1140,6 +1140,12 @@ struct DeviceLabel {
 	friend bool operator==(const DeviceLabel &, const DeviceLabel &) = default;
 };
 
+struct WorldClock {
+	QString zone;
+	QString label;
+	friend bool operator==(const WorldClock &, const WorldClock &) = default;
+};
+
 struct Settings {
 	// What the file says it is, as written. A file with no `version' at all is
 	// one - every file written before the key existed is - and that is read in
@@ -1163,6 +1169,7 @@ struct Settings {
 	Sync sync;
 	LastSeen lastSeen;
 	ScreenTime screenTime;
+	std::vector<WorldClock> worldClocks;
 	Playback playback;
 	Recording recording;
 	MediaReplySettings mediaReply;
@@ -1181,6 +1188,12 @@ struct Settings {
 	friend bool operator==(const Settings &, const Settings &) = default;
 };
 
+struct ListReferenceCaseFix {
+	size_t warning = 0;
+	SettingAddress address;
+	QString replacement;
+};
+
 // Everything recoverable is a warning and leaves usable settings behind; only
 // a TOML syntax error sets `error', because nothing else leaves the file
 // without something meaningful to run on. See docs/purple/config.md.
@@ -1192,6 +1205,7 @@ struct ParseResult {
 	std::vector<SettingRead> reads;
 	// Trace coverage is partial. The parsed settings and warnings are usable.
 	bool traceIncomplete = false;
+	std::vector<ListReferenceCaseFix> listReferenceCaseFixes;
 
 	[[nodiscard]] bool ok() const {
 		return error.isEmpty();

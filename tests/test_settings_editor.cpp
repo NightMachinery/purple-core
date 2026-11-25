@@ -36,6 +36,7 @@ last_seen.trade_hold = "12s"
 playlists.menu_item_p = false
 recording.headset_p = false
 screen_time.budgets = [123, {target = "all", per_day = "45m"}]
+privacy_screen.world_clocks = [{zone = "Asia/Tehran", label = "Tehran"}]
 schedule.enabled_p = true
 schedule.rules = [{from = "22:00", to = "06:00", preset = "work", days = ["mon"]}]
 devices."x.y" = " fixture "
@@ -128,6 +129,10 @@ days = ["sat"]
 			&& read.effective == QVariant(false) && !read.consumer.isEmpty();
 	}));
 	CHECK(observed(SettingId::RuleDays, nestedDays));
+	const auto worldClock = SettingAddress{
+		u"privacy_screen"_q, u"world_clocks"_q, size_t(0), u"zone"_q };
+	CHECK(observed(SettingId::WorldClockZone, worldClock));
+	CHECK(SettingsScope(worldClock) == SettingScope::AppWide);
 	CHECK(EffectiveSettingValue(traced.settings, headset) == QVariant(false));
 	CHECK(EffectiveSettingValue(traced.settings, nestedDays).toStringList().size() == 1);
 	CHECK(EffectiveSettingValue(traced.settings,

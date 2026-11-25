@@ -927,7 +927,8 @@ struct Fragment {
 	case SettingId::FlatRules:
 	case SettingId::Rulesets:
 	case SettingId::NestedRules:
-	case SettingId::Budgets: return node.is_table();
+	case SettingId::Budgets:
+	case SettingId::WorldClocks: return node.is_table();
 	default: return false;
 	}
 }
