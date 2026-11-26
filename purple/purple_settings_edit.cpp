@@ -704,6 +704,12 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 	case SettingId::SetRound: return bool(ParseMediaReplyMode(value));
 	case SettingId::AfterVoice:
 		return value == u"resume_music"_q || value == u"unheard"_q || value == u"all_following"_q;
+	case SettingId::ArchiveTimedDownload:
+	case SettingId::ArchiveDirectTimed:
+	case SettingId::ArchiveBotTimed:
+	case SettingId::ArchiveGroupTimed:
+	case SettingId::ArchiveChannelTimed:
+		return value == u"off"_q || value == u"on_open"_q;
 	default: return false;
 	}
 }
