@@ -13,6 +13,8 @@ The Desktop privacy cover reads an ordered list from
 `privacy_screen.world_clocks` in app-wide settings. Each entry has an IANA
 `zone` and may specify a public `label`. Weather preferences are device-local.
 
+Desktop keyboard hints use the app-wide `[hints]` table. `symbols_p` defaults to true and `badge_opacity_percent` accepts 60 through 100 (default 80).
+
 ## Account identity and local choices
 
 The account-key and device-local TOML codecs are covered by the standalone

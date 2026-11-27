@@ -717,6 +717,9 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 [[nodiscard]] bool ValidScalar(const SettingDescriptor &descriptor, const SettingScalar &value) {
 	if (const auto integer = std::get_if<int64>(&value)) {
 		const auto id = descriptor.id;
+		if (id == SettingId::HintBadgeOpacity) {
+			return *integer >= 60 && *integer <= 100;
+		}
 		return descriptor.codec == SettingCodec::Integer
 			&& *integer <= (id == SettingId::Version ? kHighestSettingsVersion : INT_MAX)
 			&& *integer >= (id == SettingId::Version ? 1

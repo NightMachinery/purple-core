@@ -824,6 +824,12 @@ struct Playback {
 	friend bool operator==(const Playback &, const Playback &) = default;
 };
 
+struct HintSettings {
+	std::optional<int> opacityPercent = 80;
+	bool symbols = true;
+	friend bool operator==(const HintSettings &, const HintSettings &) = default;
+};
+
 // Sync enablement is device-local, outside these synced preferences.
 struct Playlists {
 	bool autoSync = true;
@@ -1177,6 +1183,7 @@ struct Settings {
 
 	// [devices], in file order.
 	std::vector<DeviceLabel> devices;
+	HintSettings hints;
 	Playlists playlists;
 
 	[[nodiscard]] const List *list(const QString &name) const;

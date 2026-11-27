@@ -5524,6 +5524,27 @@ void TestPlayback() {
 	}
 }
 
+void TestHintSettings() {
+	Begin("hint symbols and fill opacity");
+	const auto parse = [](QString body) {
+		return Parse(u"[hints]\n"_q + body);
+	};
+	const auto defaults = parse({});
+	CHECK(defaults.settings.hints.opacityPercent == 80);
+	CHECK(defaults.settings.hints.symbols);
+	for (const auto value : { 60, 80, 100 }) {
+		const auto result = parse(u"symbols_p = false\nbadge_opacity_percent = %1"_q.arg(value));
+		CHECK(result.settings.hints.opacityPercent == value);
+		CHECK(!result.settings.hints.symbols);
+	}
+	for (const auto value : { u"59"_q, u"101"_q, u"true"_q, u"'80'"_q }) {
+		const auto invalid = parse(u"badge_opacity_percent = "_q + value);
+		CHECK(!invalid.settings.hints.opacityPercent);
+		CHECK(WarnsAbout(invalid, u"badge_opacity_percent"_q));
+	}
+	CHECK(WarnsAbout(parse(u"symbols_p = 1"_q), u"symbols_p"_q));
+}
+
 // [playback] seek_step: one of four steps, 10 s unless the file says
 // otherwise.
 void TestPlaybackSeekStep() {
@@ -16820,6 +16841,7 @@ int main() {
 	TestAddStoryButton();
 	TestSyncAndRecommended();
 	TestPlayback();
+	TestHintSettings();
 	TestPlaybackSeekStep();
 	TestRecording();
 	TestReservedHotkeys();

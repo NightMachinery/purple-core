@@ -1928,6 +1928,34 @@ void Expander::expandFolders(
 	return result;
 }
 
+[[nodiscard]] HintSettings ReadHints(
+		const SettingsReader &root,
+		std::vector<QString> &warnings) {
+	auto result = HintSettings();
+	const auto node = root.get(SettingId::Hints);
+	if (!node) {
+		return result;
+	}
+	const auto table = node->as_table();
+	if (!table) {
+		warnings.push_back(u"'hints' should be a table (%1)."_q.arg(At(*node)));
+		result.opacityPercent.reset();
+		return result;
+	}
+	result.symbols = ReadBool(root, *table, SettingId::HintSymbols,
+		u"hints"_q, warnings).value_or(true);
+	if (const auto opacity = root.get(*table, SettingId::HintBadgeOpacity)) {
+		const auto number = opacity->as_integer();
+		if (number && number->get() >= 60 && number->get() <= 100) {
+			result.opacityPercent = int(number->get());
+		} else {
+			warnings.push_back(u"hints: 'badge_opacity_percent' requires an integer from 60 to 100 (%1)."_q.arg(At(*opacity)));
+			result.opacityPercent.reset();
+		}
+	}
+	return result;
+}
+
 [[nodiscard]] Playlists ReadPlaylists(
 		const SettingsReader &root,
 		std::vector<QString> &warnings) {
@@ -2438,6 +2466,7 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"recent"_q, SettingScope::AppWide },
 		{ u"overrides"_q, SettingScope::AppWide },
 		{ u"suggestions"_q, SettingScope::AppWide },
+		{ u"hints"_q, SettingScope::AppWide },
 		{ u"playback"_q, SettingScope::AppWide },
 		{ u"recording"_q, SettingScope::AppWide },
 		{ u"screen_time"_q, SettingScope::AppWide },
@@ -3325,6 +3354,7 @@ std::vector<WorldClock> ReadWorldClocks(
 	result.settings.lastSeen = ReadLastSeen(root, result.warnings);
 	result.settings.screenTime = ReadScreenTime(root, result.warnings);
 	result.settings.worldClocks = ReadWorldClocks(root, result.warnings);
+	result.settings.hints = ReadHints(root, result.warnings);
 	result.settings.playback = ReadPlayback(root, result.warnings);
 	result.settings.recording = ReadRecording(root, result.warnings);
 	result.settings.mediaReply = ReadMediaReply(root, result.warnings);
@@ -3517,6 +3547,8 @@ QVariant EffectiveSettingValue(
 	case SettingId::AfterVoice: return VoiceName(settings.playback.afterVoice);
 	case SettingId::ResumeMusic: return settings.playback.resumeMusicAfterVoice;
 	case SettingId::SeekStep: return settings.playback.seekStepSeconds;
+	case SettingId::HintSymbols: return settings.hints.symbols;
+	case SettingId::HintBadgeOpacity: return OptionalValue(settings.hints.opacityPercent);
 	case SettingId::PrivateListening: return settings.playback.privateListening;
 	case SettingId::AutoSync: return settings.playlists.autoSync;
 	case SettingId::MenuItem: return settings.playlists.menuItem;
