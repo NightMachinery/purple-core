@@ -122,6 +122,8 @@ PURPLE_SETTING(PrivateChatQueue, "private_chat_queue_p", "playback.private_chat_
 PURPLE_SETTING(AfterVoice, "after_voice", "playback.after_voice", Choice, "\"unheard\"", "What plays after a voice message", "resume_music/unheard/all_following")
 PURPLE_SETTING(ResumeMusic, "resume_music_after_voice_p", "playback.resume_music_after_voice_p", Boolean, "true", "Resume music after voice playback", "")
 PURPLE_SETTING(SeekStep, "seek_step", "playback.seek_step", Duration, "\"10s\"", "Playback seek interval", "5s/10s/15s/30s")
+PURPLE_SETTING(FloatingRoundSize, "floating_round_size", "playback.floating_round_size", String, "\"chat\"", "Desktop floating video message diameter", "chat or 120px..480px")
+PURPLE_SETTING(FloatingRoundSizeMobile, "floating_round_size_mobile", "playback.floating_round_size_mobile", String, "\"chat\"", "Mobile floating video message diameter", "chat or 20%..95%")
 PURPLE_SETTING(PrivateListening, "private_listening_p", "playback.private_listening_p", Boolean, "true", "Suppress music listening reports", "")
 PURPLE_SETTING(AutoSync, "auto_sync_p", "playlists.auto_sync_p", Boolean, "true", "Sync playlists automatically", "")
 PURPLE_SETTING(MenuItem, "menu_item_p", "playlists.menu_item_p", Boolean, "true", "Show playlists in the menu", "")

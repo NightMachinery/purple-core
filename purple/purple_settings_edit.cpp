@@ -730,6 +730,12 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 	if (!text.isValidUtf16()) return false;
 	switch (descriptor.codec) {
 	case SettingCodec::String:
+		if (descriptor.id == SettingId::FloatingRoundSize) {
+			return bool(ParseFloatingRoundSize(text, FloatingRoundSizePlatform::Desktop));
+		}
+		if (descriptor.id == SettingId::FloatingRoundSizeMobile) {
+			return bool(ParseFloatingRoundSize(text, FloatingRoundSizePlatform::Mobile));
+		}
 		if (descriptor.id == SettingId::ReplyText) return text.size() <= 4096 && !text.trimmed().isEmpty();
 		return descriptor.fallback != "@required" || !text.trimmed().isEmpty();
 	case SettingCodec::Time: return bool(ParseTimeOfDay(text));

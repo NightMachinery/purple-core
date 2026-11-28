@@ -57,6 +57,8 @@ overrides.hide_scope = "keep_in_folder"
 suggestions.hide_invisible_p = false
 sync.send_after_save_p = true
 playback.after_voice = "resume_music"
+playback.floating_round_size = "320px"
+playback.floating_round_size_mobile = "30%"
 hints.badge_opacity_percent = 60
 hints.symbols_p = false
 archive.days = 90
@@ -273,6 +275,29 @@ void TestScalarEdits() {
 		SettingScalar(u"2m"_q)).bytes == "peek = {tap = \"2m\"}");
 	CHECK(revise(QByteArray(), { u"version"_q }, SettingScalar(int64(2))).bytes == "version = 2");
 }
+void TestFloatingRoundSizeEdits() {
+	const auto source = QByteArray("[playback]\n"
+		"floating_round_size = '320px' # desktop\n"
+		"floating_round_size_mobile = '30%' # mobile\n");
+	const auto edit = [&](const QString &key, const QString &value) {
+		return EditSettingScalar(source, MapSettingsSource(source).revision,
+			{ u"playback"_q, key }, SettingScalar(value));
+	};
+	const auto desktop = u"floating_round_size"_q;
+	const auto mobile = u"floating_round_size_mobile"_q;
+	const auto changed = edit(mobile, u"90%"_q);
+	CHECK(changed.ok() && changed.bytes == QByteArray("[playback]\n"
+		"floating_round_size = '320px' # desktop\n"
+		"floating_round_size_mobile = '90%' # mobile\n"));
+	CHECK(edit(desktop, u"chat"_q).ok());
+	CHECK(edit(desktop, u"480px"_q).ok());
+	CHECK(edit(mobile, u"20%"_q).ok());
+	CHECK(!edit(desktop, u"30%"_q).ok());
+	CHECK(!edit(mobile, u"320px"_q).ok());
+	CHECK(!edit(desktop, u"481px"_q).ok());
+	CHECK(!edit(mobile, u"19%"_q).ok());
+}
+
 void TestOrderedEdits() {
 	using Op = SettingsCollectionOp;
 	const auto members = SettingAddress{ u"lists"_q, u"a.b"_q, u"members"_q };
@@ -536,6 +561,7 @@ int main(int argc, char **argv) {
 	TestRegistry();
 	TestLayerTrace();
 	TestScalarEdits();
+	TestFloatingRoundSizeEdits();
 	TestOrderedEdits();
 	TestObjectEdits();
 	TestBulkAndReferences();

@@ -1872,6 +1872,27 @@ void Expander::expandFolders(
 	return fallback;
 }
 
+[[nodiscard]] int ReadFloatingRoundSize(
+		const SettingsReader &root,
+		const toml::table &table,
+		SettingId key,
+		FloatingRoundSizePlatform platform,
+		std::vector<QString> &warnings) {
+	const auto text = ReadString(root, table, key, u"playback"_q, warnings);
+	if (!text) {
+		return 0;
+	}
+	if (const auto size = ParseFloatingRoundSize(*text, platform)) {
+		return *size;
+	}
+	const auto range = (platform == FloatingRoundSizePlatform::Mobile)
+		? u"\"20%\" to \"95%\""_q
+		: u"\"120px\" to \"480px\""_q;
+	warnings.push_back(u"playback: '%1' should be \"chat\" or %2; keeping chat."_q
+		.arg(Text(KeyName(key)), range));
+	return 0;
+}
+
 // [playback]: how voice and round video messages play. Shaped exactly like
 // ReadSuggestions, down to the warning for a value that is not a table.
 [[nodiscard]] Playback ReadPlayback(
@@ -1918,6 +1939,10 @@ void Expander::expandFolders(
 		u"\"5s\", \"10s\", \"15s\" or \"30s\""_q,
 		result.seekStepSeconds,
 		warnings);
+	result.floatingRoundSizePixels = ReadFloatingRoundSize(
+		root, table, SettingId::FloatingRoundSize, FloatingRoundSizePlatform::Desktop, warnings);
+	result.floatingRoundSizeMobilePercent = ReadFloatingRoundSize(
+		root, table, SettingId::FloatingRoundSizeMobile, FloatingRoundSizePlatform::Mobile, warnings);
 	result.privateListening = ReadBool(
 		root,
 		table,
@@ -2990,6 +3015,37 @@ bool IsAllFolders(const PresetFolder &folder) {
 	return (folder.name == AllFoldersName());
 }
 
+std::optional<int> ParseFloatingRoundSize(
+		const QString &value,
+		FloatingRoundSizePlatform platform) {
+	if (value == u"chat"_q) {
+		return 0;
+	}
+	const auto mobile = (platform == FloatingRoundSizePlatform::Mobile);
+	const auto suffix = mobile ? u"%"_q : u"px"_q;
+	if (!value.endsWith(suffix)) {
+		return std::nullopt;
+	}
+	const auto digits = value.left(value.size() - suffix.size());
+	if (digits.isEmpty() || !std::all_of(digits.begin(), digits.end(), [](QChar ch) {
+		return ch >= u'0' && ch <= u'9';
+	})) {
+		return std::nullopt;
+	}
+	auto ok = false;
+	const auto size = digits.toInt(&ok);
+	if (!ok || size < (mobile ? 20 : 120) || size > (mobile ? 95 : 480)) {
+		return std::nullopt;
+	}
+	return size;
+}
+
+QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform) {
+	return size == 0
+		? u"chat"_q
+		: QString::number(size) + (platform == FloatingRoundSizePlatform::Mobile ? u"%"_q : u"px"_q);
+}
+
 std::optional<int> ParseDuration(const QString &value) {
 	const auto trimmed = value.trimmed();
 	if (trimmed.isEmpty()) {
@@ -3547,6 +3603,10 @@ QVariant EffectiveSettingValue(
 	case SettingId::AfterVoice: return VoiceName(settings.playback.afterVoice);
 	case SettingId::ResumeMusic: return settings.playback.resumeMusicAfterVoice;
 	case SettingId::SeekStep: return settings.playback.seekStepSeconds;
+	case SettingId::FloatingRoundSize: return FloatingRoundSizeText(
+		settings.playback.floatingRoundSizePixels, FloatingRoundSizePlatform::Desktop);
+	case SettingId::FloatingRoundSizeMobile: return FloatingRoundSizeText(
+		settings.playback.floatingRoundSizeMobilePercent, FloatingRoundSizePlatform::Mobile);
 	case SettingId::HintSymbols: return settings.hints.symbols;
 	case SettingId::HintBadgeOpacity: return OptionalValue(settings.hints.opacityPercent);
 	case SettingId::PrivateListening: return settings.playback.privateListening;

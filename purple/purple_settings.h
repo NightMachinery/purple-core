@@ -804,6 +804,15 @@ enum class VoiceContinuation : uchar {
 	AllFollowing,
 };
 
+enum class FloatingRoundSizePlatform { Desktop, Mobile };
+
+// Zero means the diameter used in chat. Custom sizes use logical pixels on
+// Desktop and percent of the available short side on mobile.
+[[nodiscard]] std::optional<int> ParseFloatingRoundSize(
+	const QString &value,
+	FloatingRoundSizePlatform platform);
+[[nodiscard]] QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform);
+
 struct Playback {
 	// Whether a voice queue you start manually on the other person's voice or
 	// round message, in a one-to-one chat, plays only their messages next and
@@ -818,6 +827,8 @@ struct Playback {
 	// seconds. One of 5, 10, 15 or 30; anything else warns and keeps 10. The
 	// clamping rule that uses it is SeekTarget() in purple_recording.h.
 	int seekStepSeconds = 10;
+	int floatingRoundSizePixels = 0;
+	int floatingRoundSizeMobilePercent = 0;
 
 	// Listening reports stay disabled until the person opts in.
 	bool privateListening = true;
