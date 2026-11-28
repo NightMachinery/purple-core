@@ -522,6 +522,41 @@ navigation. No pending activation or binary serialization fields are added.
 Focused regression cases live in TestPeekControls; run the existing core suite
 when qualifying this change.
 
+## Time pulse
+
+The synced `[time_pulse]` section configures a visual reminder for active
+use. It can be enabled independently of screen-time logging.
+
+```toml
+[time_pulse]
+enabled_p = true
+interval = "5m"
+cycle = ["gentle", "stronger", "gentle", "stronger", "gentle", "very_strong"]
+idle_after = "60s"
+reset_after = "5m"
+label_p = true
+
+[time_pulse.levels.gentle]
+color = "#38B6A5"
+strength = 0.32
+breaths = 1
+
+[time_pulse.levels.stronger]
+color = "#F5AC49"
+strength = 0.50
+breaths = 2
+
+[time_pulse.levels.very_strong]
+color = "#EE67B3"
+strength = 0.72
+breaths = 3
+```
+
+The three durations must be positive. The cycle must have at least one level
+and repeats at every completed interval. Colors use six RGB hex digits after
+a hash, strength ranges from 0 to 1, and breaths range from 1 to 5. Invalid
+values warn and keep their defaults.
+
 ## Media playback
 
 `[playback] private_chat_queue_p` (default true, app-wide) is the private-chat

@@ -14,6 +14,8 @@ option) any later version.
 #include <QtCore/QString>
 #include <QtCore/QVariant>
 
+#include <array>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -80,6 +82,7 @@ enum class SettingCodec {
 	Array,
 	Boolean,
 	Integer,
+	Real,
 	String,
 	Choice,
 	Duration,
@@ -813,6 +816,42 @@ enum class FloatingRoundSizePlatform { Desktop, Mobile };
 	FloatingRoundSizePlatform platform);
 [[nodiscard]] QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform);
 
+enum class TimePulseLevel : uchar { Gentle, Stronger, VeryStrong };
+
+[[nodiscard]] QString TimePulseLevelName(TimePulseLevel level);
+[[nodiscard]] std::optional<TimePulseLevel> ParseTimePulseLevel(const QString &text);
+[[nodiscard]] bool ValidTimePulseColor(const QString &text);
+
+struct TimePulseLook {
+	QString color;
+	double strength = 0.;
+	int breaths = 1;
+	friend bool operator==(const TimePulseLook &, const TimePulseLook &) = default;
+};
+
+struct TimePulseSettings {
+	bool enabled = true;
+	int intervalSeconds = 300;
+	int idleAfterSeconds = 60;
+	int resetAfterSeconds = 300;
+	bool label = true;
+	std::vector<TimePulseLevel> cycle = {
+		TimePulseLevel::Gentle, TimePulseLevel::Stronger,
+		TimePulseLevel::Gentle, TimePulseLevel::Stronger,
+		TimePulseLevel::Gentle, TimePulseLevel::VeryStrong,
+	};
+	std::array<TimePulseLook, 3> levels = {{
+		{ QStringLiteral("#38B6A5"), .32, 1 },
+		{ QStringLiteral("#F5AC49"), .50, 2 },
+		{ QStringLiteral("#EE67B3"), .72, 3 },
+	}};
+
+	// The first completed interval is numbered 1.
+	[[nodiscard]] TimePulseLevel levelAt(std::uint64_t completedIntervals) const;
+	[[nodiscard]] const TimePulseLook &look(TimePulseLevel level) const;
+	friend bool operator==(const TimePulseSettings &, const TimePulseSettings &) = default;
+};
+
 struct Playback {
 	// Whether a voice queue you start manually on the other person's voice or
 	// round message, in a one-to-one chat, plays only their messages next and
@@ -1188,6 +1227,7 @@ struct Settings {
 	ScreenTime screenTime;
 	std::vector<WorldClock> worldClocks;
 	Playback playback;
+	TimePulseSettings timePulse;
 	Recording recording;
 	MediaReplySettings mediaReply;
 	ArchiveV2::Policy archive;

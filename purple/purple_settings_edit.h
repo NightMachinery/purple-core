@@ -52,7 +52,7 @@ struct SettingsSourceMap {
 
 [[nodiscard]] SettingsSourceMap MapSettingsSource(const QByteArray &bytes);
 
-using SettingScalar = std::variant<bool, int64, QString>;
+using SettingScalar = std::variant<bool, int64, QString, double>;
 
 enum class SettingsEditStatus {
 	Unchanged,

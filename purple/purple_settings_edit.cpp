@@ -12,6 +12,7 @@ option) any later version.
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <span>
@@ -717,6 +718,12 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 [[nodiscard]] bool ValidScalar(const SettingDescriptor &descriptor, const SettingScalar &value) {
 	if (const auto integer = std::get_if<int64>(&value)) {
 		const auto id = descriptor.id;
+		if (id == SettingId::TimePulseBreaths) {
+			return *integer >= 1 && *integer <= 5;
+		}
+		if (id == SettingId::TimePulseStrength) {
+			return *integer == 0 || *integer == 1;
+		}
 		if (id == SettingId::HintBadgeOpacity) {
 			return *integer >= 60 && *integer <= 100;
 		}
@@ -725,11 +732,15 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 			&& *integer >= (id == SettingId::Version ? 1
 				: id == SettingId::ReadyTimeout ? kPeekReadyTimeoutMinimumSeconds : 0);
 	}
+	if (const auto real = std::get_if<double>(&value)) {
+		return descriptor.id == SettingId::TimePulseStrength && *real >= 0. && *real <= 1.;
+	}
 	if (std::holds_alternative<bool>(value)) return descriptor.codec == SettingCodec::Boolean;
 	const auto &text = std::get<QString>(value);
 	if (!text.isValidUtf16()) return false;
 	switch (descriptor.codec) {
 	case SettingCodec::String:
+		if (descriptor.id == SettingId::TimePulseColor) return ValidTimePulseColor(text);
 		if (descriptor.id == SettingId::FloatingRoundSize) {
 			return bool(ParseFloatingRoundSize(text, FloatingRoundSizePlatform::Desktop));
 		}
@@ -744,6 +755,9 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 		const auto seconds = ParseDuration(text);
 		if (!seconds) return false;
 		switch (descriptor.id) {
+		case SettingId::TimePulseInterval:
+		case SettingId::TimePulseIdleAfter:
+		case SettingId::TimePulseResetAfter: return *seconds > 0;
 		case SettingId::SeekStep: return *seconds == 5 || *seconds == 10 || *seconds == 15 || *seconds == 30;
 		case SettingId::RoundJournal: return *seconds == 0 || *seconds == 1 || *seconds == 2 || *seconds == 5;
 		case SettingId::BinKeep: return *seconds == 0 || *seconds >= 3600;
@@ -759,6 +773,9 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 	if (const auto flag = std::get_if<bool>(&value)) return *flag ? "true" : "false";
 	if (const auto integer = std::get_if<int64>(&value)) {
 		return QByteArray::number(qlonglong(*integer));
+	}
+	if (const auto real = std::get_if<double>(&value)) {
+		return QByteArray::number(*real, 'g', std::numeric_limits<double>::max_digits10);
 	}
 	return Quote(std::get<QString>(value), style);
 }
@@ -921,6 +938,7 @@ struct Fragment {
 	case SettingId::PresetPins:
 	case SettingId::ViewPins: return node.is_integer();
 	case SettingId::Kinds: return string && bool(ParseChatKind(text));
+	case SettingId::TimePulseCycle: return string && bool(ParseTimePulseLevel(text));
 	case SettingId::RuleDays: return string && bool(ParseWeekday(text));
 	case SettingId::MediaPeers: {
 		const auto peer = ParsePeerToken(text);
@@ -1561,6 +1579,9 @@ SettingsEditResult EditSettingArray(
 		return Fail(doc, address, Status::Unsupported, u"The source has no array at this address."_q);
 	}
 	const auto size = array ? array->size() : 0;
+	if (descriptor->id == SettingId::TimePulseCycle && size == 1 && edit.operation == Op::Erase) {
+		return Fail(doc, address, Status::InvalidValue, u"The cycle needs at least one level."_q);
+	}
 	if ((edit.operation == Op::Insert ? edit.index > size : edit.index >= size)
 		|| (edit.operation == Op::Move && edit.destination >= size)
 		|| (edit.operation == Op::Duplicate && edit.destination > size)) {

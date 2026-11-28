@@ -5545,6 +5545,81 @@ void TestHintSettings() {
 	CHECK(WarnsAbout(parse(u"symbols_p = 1"_q), u"symbols_p"_q));
 }
 
+void TestTimePulse() {
+	Begin("time pulse settings");
+	using enum Purple::TimePulseLevel;
+	const auto defaults = Parse(QString()).settings.timePulse;
+	CHECK(defaults.enabled && defaults.label);
+	CHECK_EQ(defaults.intervalSeconds, 300);
+	CHECK_EQ(defaults.idleAfterSeconds, 60);
+	CHECK_EQ(defaults.resetAfterSeconds, 300);
+	CHECK(defaults.levelAt(1) == Gentle);
+	CHECK(defaults.levelAt(2) == Stronger);
+	CHECK(defaults.levelAt(5) == Gentle);
+	CHECK(defaults.levelAt(6) == VeryStrong);
+	CHECK(defaults.levelAt(7) == Gentle);
+	CHECK(defaults.levelAt(12) == VeryStrong);
+	CHECK_EQ(defaults.look(Gentle).breaths, 1);
+	CHECK_EQ(defaults.look(Stronger).breaths, 2);
+	CHECK_EQ(defaults.look(VeryStrong).breaths, 3);
+	CHECK(Purple::SettingsScope(u"time_pulse"_q, u"interval"_q) == Purple::SettingScope::AppWide);
+
+	const auto changed = Parse(uR"toml(
+		[time_pulse]
+		enabled_p = false
+		label_p = false
+		interval = "1m"
+		idle_after = "45s"
+		reset_after = "6m"
+		cycle = ["very_strong", "gentle"]
+		[time_pulse.levels.very_strong]
+		color = "#aBcDeF"
+		strength = 0.125
+		breaths = 5
+		[time_pulse.levels.stronger]
+		strength = 1
+	)toml"_q);
+	CHECK(changed.ok() && changed.warnings.empty());
+	const auto &pulse = changed.settings.timePulse;
+	CHECK(!pulse.enabled && !pulse.label);
+	CHECK_EQ(pulse.intervalSeconds, 60);
+	CHECK_EQ(pulse.idleAfterSeconds, 45);
+	CHECK_EQ(pulse.resetAfterSeconds, 360);
+	CHECK(pulse.levelAt(1) == VeryStrong && pulse.levelAt(2) == Gentle && pulse.levelAt(3) == VeryStrong);
+	CHECK_EQ(pulse.look(VeryStrong).color, u"#aBcDeF"_q);
+	CHECK(pulse.look(VeryStrong).strength == .125);
+	CHECK_EQ(pulse.look(VeryStrong).breaths, 5);
+	CHECK(pulse.look(Stronger).strength == 1.);
+	CHECK(pulse.look(Gentle) == defaults.look(Gentle));
+
+	const auto broken = Parse(uR"toml(
+		[time_pulse]
+		enabled_p = 1
+		interval = "off"
+		idle_after = "0s"
+		reset_after = 10
+		label_p = "true"
+		cycle = ["gentle", "unknown"]
+		[time_pulse.levels.gentle]
+		color = "#12345z"
+		strength = nan
+		breaths = 2.0
+	)toml"_q);
+	CHECK(broken.ok());
+	CHECK(broken.settings.timePulse == defaults);
+	CHECK_EQ(broken.warnings.size(), size_t(9));
+	for (const auto &key : {u"enabled_p"_q, u"interval"_q, u"idle_after"_q, u"reset_after"_q,
+			u"label_p"_q, u"cycle"_q, u"color"_q, u"strength"_q, u"breaths"_q}) {
+		CHECK(WarnsAbout(broken, key));
+	}
+	for (const auto &source : {u"time_pulse = false"_q, u"time_pulse.levels = []"_q,
+			u"time_pulse.cycle = []"_q, u"time_pulse.levels.stronger = 12"_q}) {
+		const auto parsed = Parse(source);
+		CHECK(parsed.settings.timePulse == defaults);
+		CHECK(!parsed.warnings.empty());
+	}
+}
+
 void TestFloatingRoundSize() {
 	Begin("floating round size");
 	using Platform = Purple::FloatingRoundSizePlatform;
@@ -16898,6 +16973,7 @@ int main() {
 	TestHintSettings();
 	TestPlaybackSeekStep();
 	TestFloatingRoundSize();
+	TestTimePulse();
 	TestRecording();
 	TestReservedHotkeys();
 	TestStories();

@@ -59,6 +59,15 @@ sync.send_after_save_p = true
 playback.after_voice = "resume_music"
 playback.floating_round_size = "320px"
 playback.floating_round_size_mobile = "30%"
+time_pulse.enabled_p = true
+time_pulse.label_p = false
+time_pulse.interval = "1m"
+time_pulse.idle_after = "45s"
+time_pulse.reset_after = "7m"
+time_pulse.cycle = ["gentle", "very_strong"]
+time_pulse.levels.gentle = { color = "#ABCDE0", strength = 0.25, breaths = 1 }
+time_pulse.levels.stronger.breaths = 3
+time_pulse.levels.very_strong.color = "#EF1234"
 hints.badge_opacity_percent = 60
 hints.symbols_p = false
 archive.days = 90
@@ -275,6 +284,40 @@ void TestScalarEdits() {
 		SettingScalar(u"2m"_q)).bytes == "peek = {tap = \"2m\"}");
 	CHECK(revise(QByteArray(), { u"version"_q }, SettingScalar(int64(2))).bytes == "version = 2");
 }
+void TestTimePulseEdits() {
+	using Op = SettingsCollectionOp;
+	const auto source = QByteArray("[time_pulse]\n"
+		"cycle = ['gentle'] # cycle\n"
+		"interval = '5m' # minutes\n"
+		"[time_pulse.levels.gentle]\n"
+		"strength = 0.5 # strength\n");
+	const auto revision = MapSettingsSource(source).revision;
+	const auto level = [&](const QString &key, SettingScalar value) {
+		return EditSettingScalar(source, revision,
+			{ u"time_pulse"_q, u"levels"_q, u"gentle"_q, key }, value);
+	};
+	const auto strength = level(u"strength"_q, 0.25);
+	CHECK(strength.ok() && strength.bytes.contains("strength = 0.25 # strength"));
+	CHECK(ParseSettings(QString::fromUtf8(strength.bytes), {}).settings.timePulse.look(
+		TimePulseLevel::Gentle).strength == 0.25);
+	CHECK(EffectiveSettingValue(ParseSettings({}, {}).settings,
+		{u"time_pulse"_q, u"levels"_q, u"very_strong"_q, u"breaths"_q}).toInt() == 3);
+	CHECK(!level(u"strength"_q, -0.1).ok());
+	CHECK(!level(u"strength"_q, 1.01).ok());
+	CHECK(level(u"breaths"_q, int64(5)).ok());
+	CHECK(!level(u"breaths"_q, int64(0)).ok());
+	CHECK(!level(u"breaths"_q, int64(6)).ok());
+	CHECK(level(u"color"_q, u"#265E9A"_q).ok());
+	CHECK(!level(u"color"_q, u"green"_q).ok());
+	const auto interval = SettingAddress{u"time_pulse"_q, u"interval"_q};
+	CHECK(EditSettingScalar(source, revision, interval, SettingScalar(u"1m"_q)).ok());
+	CHECK(!EditSettingScalar(source, revision, interval, SettingScalar(u"off"_q)).ok());
+	const auto cycle = SettingAddress{u"time_pulse"_q, u"cycle"_q};
+	CHECK(EditSettingArray(source, revision, cycle, {Op::Insert, 1, 0, u"very_strong"_q}).ok());
+	CHECK(!EditSettingArray(source, revision, cycle, {Op::Insert, 1, 0, u"invalid"_q}).ok());
+	CHECK(!EditSettingArray(source, revision, cycle, {Op::Erase, 0}).ok());
+}
+
 void TestFloatingRoundSizeEdits() {
 	const auto source = QByteArray("[playback]\n"
 		"floating_round_size = '320px' # desktop\n"
@@ -562,6 +605,7 @@ int main(int argc, char **argv) {
 	TestLayerTrace();
 	TestScalarEdits();
 	TestFloatingRoundSizeEdits();
+	TestTimePulseEdits();
 	TestOrderedEdits();
 	TestObjectEdits();
 	TestBulkAndReferences();
