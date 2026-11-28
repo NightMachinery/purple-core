@@ -2042,6 +2042,101 @@ void WarnUnknownLists(
 	return result;
 }
 
+[[nodiscard]] TimePulseSettings ReadTimePulse(
+		const SettingsRootReader &root,
+		std::vector<QString> &warnings) {
+	auto result = TimePulseSettings();
+	const auto node = root.get("time_pulse");
+	if (!node) {
+		return result;
+	} else if (!node->as_table()) {
+		warnings.push_back(u"'time_pulse' should be a table (%1)."_q.arg(At(*node)));
+		return result;
+	}
+	const auto &table = *node->as_table();
+	const auto context = u"time_pulse"_q;
+	const auto duration = [&](auto key, int fallback) {
+		if (const auto text = ReadString(table, key, context, warnings)) {
+			if (const auto value = ParseDuration(*text); value && *value > 0) {
+				return *value;
+			}
+			warnings.push_back(u"time_pulse: '%1' should be a positive duration."_q.arg(Text(key)));
+		}
+		return fallback;
+	};
+	result.enabled = ReadBool(table, "enabled_p", context, warnings).value_or(result.enabled);
+	result.label = ReadBool(table, "label_p", context, warnings).value_or(result.label);
+	result.intervalSeconds = duration("interval", result.intervalSeconds);
+	result.idleAfterSeconds = duration("idle_after", result.idleAfterSeconds);
+	result.resetAfterSeconds = duration("reset_after", result.resetAfterSeconds);
+	if (const auto cycle = table.get("cycle")) {
+		auto parsed = std::vector<TimePulseLevel>();
+		if (const auto list = cycle->as_array()) {
+			for (const auto &entry : *list) {
+				const auto text = entry.value<std::string_view>();
+				const auto level = text ? ParseTimePulseLevel(Text(*text)) : std::nullopt;
+				if (!level) {
+					parsed.clear();
+					break;
+				}
+				parsed.push_back(*level);
+			}
+		}
+		if (parsed.empty()) {
+			warnings.push_back(u"time_pulse: 'cycle' should be a non-empty array of "
+				"gentle, stronger or very_strong."_q);
+		} else {
+			result.cycle = std::move(parsed);
+		}
+	}
+	const auto levelsNode = table.get("levels");
+	if (!levelsNode) {
+		return result;
+	} else if (!levelsNode->as_table()) {
+		warnings.push_back(u"time_pulse: 'levels' should be a table (%1)."_q.arg(At(*levelsNode)));
+		return result;
+	}
+	const auto &levels = *levelsNode->as_table();
+	const auto keys = std::array{ "gentle", "stronger", "very_strong" };
+	for (size_t i = 0; i != keys.size(); ++i) {
+		const auto entry = levels.get(keys[i]);
+		if (!entry) continue;
+		const auto where = u"time_pulse.levels.%1"_q.arg(TimePulseLevelName(TimePulseLevel(i)));
+		if (!entry->as_table()) {
+			warnings.push_back(u"'%1' should be a table (%2)."_q.arg(where, At(*entry)));
+			continue;
+		}
+		const auto &fields = *entry->as_table();
+		auto &look = result.levels[i];
+		if (const auto color = ReadString(fields, "color", where, warnings)) {
+			if (ValidTimePulseColor(*color)) {
+				look.color = *color;
+			} else {
+				warnings.push_back(u"%1: 'color' should be #RRGGBB."_q.arg(where));
+			}
+		}
+		if (const auto strength = fields.get("strength")) {
+			const auto value = (strength->is_floating_point() || strength->is_integer())
+				? strength->value<double>()
+				: std::nullopt;
+			if (value && *value >= 0. && *value <= 1.) {
+				look.strength = *value;
+			} else {
+				warnings.push_back(u"%1: 'strength' should be a number between 0 and 1."_q.arg(where));
+			}
+		}
+		if (const auto breaths = fields.get("breaths")) {
+			const auto value = breaths->as_integer();
+			if (value && value->get() >= 1 && value->get() <= 5) {
+				look.breaths = int(value->get());
+			} else {
+				warnings.push_back(u"%1: 'breaths' should be a whole number between 1 and 5."_q.arg(where));
+			}
+		}
+	}
+	return result;
+}
+
 // [screen_time]: the thresholds the log is read back through, and the budgets.
 // Every threshold is applied at read time rather than while recording, which
 // is what makes changing one re-derive the history it already has.
@@ -2156,6 +2251,7 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"playback"_q, SettingScope::AppWide },
 		{ u"recording"_q, SettingScope::AppWide },
 		{ u"screen_time"_q, SettingScope::AppWide },
+		{ u"time_pulse"_q, SettingScope::AppWide },
 		{ u"devices"_q, SettingScope::AppWide },
 		{ u"sync"_q, SettingScope::FileLocal },
 		{ u"playlists"_q, SettingScope::PerAccount, {
@@ -2704,6 +2800,43 @@ QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform) {
 		: QString::number(size) + (platform == FloatingRoundSizePlatform::Mobile ? u"%"_q : u"px"_q);
 }
 
+QString TimePulseLevelName(TimePulseLevel level) {
+	switch (level) {
+	using enum TimePulseLevel;
+	case Gentle: return u"gentle"_q;
+	case Stronger: return u"stronger"_q;
+	case VeryStrong: return u"very_strong"_q;
+	}
+	return {};
+}
+
+std::optional<TimePulseLevel> ParseTimePulseLevel(const QString &text) {
+	using enum TimePulseLevel;
+	if (text == u"gentle"_q) return Gentle;
+	if (text == u"stronger"_q) return Stronger;
+	if (text == u"very_strong"_q) return VeryStrong;
+	return std::nullopt;
+}
+
+bool ValidTimePulseColor(const QString &text) {
+	return text.size() == 7 && text.front() == u'#'
+		&& std::all_of(text.begin() + 1, text.end(), [](QChar ch) {
+			return (ch >= u'0' && ch <= u'9')
+				|| (ch >= u'a' && ch <= u'f')
+				|| (ch >= u'A' && ch <= u'F');
+		});
+}
+
+TimePulseLevel TimePulseSettings::levelAt(std::uint64_t completedIntervals) const {
+	return cycle.empty()
+		? TimePulseLevel::Gentle
+		: cycle[(completedIntervals ? completedIntervals - 1 : 0) % cycle.size()];
+}
+
+const TimePulseLook &TimePulseSettings::look(TimePulseLevel level) const {
+	return levels[size_t(level)];
+}
+
 std::optional<int> ParseDuration(const QString &value) {
 	const auto trimmed = value.trimmed();
 	if (trimmed.isEmpty()) {
@@ -2915,6 +3048,7 @@ namespace {
 	result.settings.sync = ReadSync(root, result.warnings);
 	result.settings.lastSeen = ReadLastSeen(root, result.warnings);
 	result.settings.screenTime = ReadScreenTime(root, result.warnings);
+	result.settings.timePulse = ReadTimePulse(root, result.warnings);
 	result.settings.playback = ReadPlayback(root, result.warnings);
 	result.settings.recording = ReadRecording(root, result.warnings);
 	result.settings.mediaReply = ReadMediaReply(root, result.warnings);
