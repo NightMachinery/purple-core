@@ -1615,6 +1615,26 @@ void WarnUnknownLists(
 	return fallback;
 }
 
+[[nodiscard]] int ReadFloatingRoundSize(
+		const toml::table &table,
+		std::string_view key,
+		FloatingRoundSizePlatform platform,
+		std::vector<QString> &warnings) {
+	const auto text = ReadString(table, key, u"playback"_q, warnings);
+	if (!text) {
+		return 0;
+	}
+	if (const auto size = ParseFloatingRoundSize(*text, platform)) {
+		return *size;
+	}
+	const auto range = (platform == FloatingRoundSizePlatform::Mobile)
+		? u"\"20%\" to \"95%\""_q
+		: u"\"120px\" to \"480px\""_q;
+	warnings.push_back(u"playback: '%1' should be \"chat\" or %2; keeping chat."_q
+		.arg(Text(key), range));
+	return 0;
+}
+
 // [playback]: how voice and round video messages play. Shaped exactly like
 // ReadSuggestions, down to the warning for a value that is not a table.
 [[nodiscard]] Playback ReadPlayback(
@@ -1658,6 +1678,10 @@ void WarnUnknownLists(
 		u"\"5s\", \"10s\", \"15s\" or \"30s\""_q,
 		result.seekStepSeconds,
 		warnings);
+	result.floatingRoundSizePixels = ReadFloatingRoundSize(
+		table, "floating_round_size", FloatingRoundSizePlatform::Desktop, warnings);
+	result.floatingRoundSizeMobilePercent = ReadFloatingRoundSize(
+		table, "floating_round_size_mobile", FloatingRoundSizePlatform::Mobile, warnings);
 	result.privateListening = ReadBool(
 		table,
 		"private_listening_p",
@@ -2647,6 +2671,37 @@ const QString &AllFoldersName() {
 
 bool IsAllFolders(const PresetFolder &folder) {
 	return (folder.name == AllFoldersName());
+}
+
+std::optional<int> ParseFloatingRoundSize(
+		const QString &value,
+		FloatingRoundSizePlatform platform) {
+	if (value == u"chat"_q) {
+		return 0;
+	}
+	const auto mobile = (platform == FloatingRoundSizePlatform::Mobile);
+	const auto suffix = mobile ? u"%"_q : u"px"_q;
+	if (!value.endsWith(suffix)) {
+		return std::nullopt;
+	}
+	const auto digits = value.left(value.size() - suffix.size());
+	if (digits.isEmpty() || !std::all_of(digits.begin(), digits.end(), [](QChar ch) {
+		return ch >= u'0' && ch <= u'9';
+	})) {
+		return std::nullopt;
+	}
+	auto ok = false;
+	const auto size = digits.toInt(&ok);
+	if (!ok || size < (mobile ? 20 : 120) || size > (mobile ? 95 : 480)) {
+		return std::nullopt;
+	}
+	return size;
+}
+
+QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform) {
+	return size == 0
+		? u"chat"_q
+		: QString::number(size) + (platform == FloatingRoundSizePlatform::Mobile ? u"%"_q : u"px"_q);
 }
 
 std::optional<int> ParseDuration(const QString &value) {

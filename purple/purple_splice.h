@@ -160,6 +160,12 @@ struct SpliceResult {
 	const QString &key,
 	const QString &value);
 
+[[nodiscard]] SpliceResult SetFloatingRoundSize(
+	const QString &text,
+	const QString &path,
+	FloatingRoundSizePlatform platform,
+	int size);
+
 // What a screen believes it is about to edit: the window and the preset it read
 // off the rule. Every schedule op takes one and refuses when the rule at that
 // index no longer says the same thing, so a dialog left open while the file

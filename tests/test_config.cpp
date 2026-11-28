@@ -5488,6 +5488,60 @@ void TestPlayback() {
 	}
 }
 
+void TestFloatingRoundSize() {
+	Begin("floating round size");
+	using Platform = Purple::FloatingRoundSizePlatform;
+	const auto defaults = Parse(QString());
+	CHECK_EQ(defaults.settings.playback.floatingRoundSizePixels, 0);
+	CHECK_EQ(defaults.settings.playback.floatingRoundSizeMobilePercent, 0);
+	const auto desktopOnly = Parse(u"[playback]\nfloating_round_size = '320px'"_q);
+	CHECK(desktopOnly.warnings.empty());
+	CHECK_EQ(desktopOnly.settings.playback.floatingRoundSizePixels, 320);
+	CHECK_EQ(desktopOnly.settings.playback.floatingRoundSizeMobilePercent, 0);
+	const auto mobileOnly = Parse(u"[playback]\nfloating_round_size_mobile = '31%'"_q);
+	CHECK(mobileOnly.warnings.empty());
+	CHECK_EQ(mobileOnly.settings.playback.floatingRoundSizePixels, 0);
+	CHECK_EQ(mobileOnly.settings.playback.floatingRoundSizeMobilePercent, 31);
+	for (const auto size : { 120, 480 }) {
+		const auto next = Purple::SetFloatingRoundSize(QString(), u"test.toml"_q, Platform::Desktop, size);
+		CHECK(next.error.isEmpty() && next.changed);
+		CHECK_EQ(Parse(next.text).settings.playback.floatingRoundSizePixels, size);
+	}
+	for (const auto size : { 20, 95 }) {
+		const auto next = Purple::SetFloatingRoundSize(QString(), u"test.toml"_q, Platform::Mobile, size);
+		CHECK(next.error.isEmpty() && next.changed);
+		CHECK_EQ(Parse(next.text).settings.playback.floatingRoundSizeMobilePercent, size);
+	}
+	const auto original = u"[playback]\nfloating_round_size = '320px' # desktop\n"
+		"floating_round_size_mobile = '30%' # mobile\n"_q;
+	const auto custom = Purple::SetFloatingRoundSize(original, u"test.toml"_q, Platform::Mobile, 90);
+	CHECK(custom.error.isEmpty() && custom.changed);
+	CHECK(custom.text.contains(u"floating_round_size = '320px' # desktop"_q));
+	CHECK(custom.text.contains(u" # mobile"_q));
+	CHECK_EQ(Parse(custom.text).settings.playback.floatingRoundSizeMobilePercent, 90);
+	const auto reset = Purple::SetFloatingRoundSize(custom.text, u"test.toml"_q, Platform::Mobile, 0);
+	CHECK(reset.error.isEmpty() && reset.changed);
+	CHECK_EQ(Parse(reset.text).settings.playback.floatingRoundSizeMobilePercent, 0);
+	CHECK_EQ(Parse(reset.text).settings.playback.floatingRoundSizePixels, 320);
+	const auto invalid = Purple::SetFloatingRoundSize(original, u"test.toml"_q, Platform::Mobile, 96);
+	CHECK(!invalid.error.isEmpty() && !invalid.changed && invalid.text == original);
+	for (const auto &value : {u"119px"_q, u"481px"_q, u"80%"_q, u"+320px"_q}) {
+		const auto parsed = Parse(u"[playback]\nfloating_round_size = '%1'"_q.arg(value));
+		CHECK_EQ(parsed.settings.playback.floatingRoundSizePixels, 0);
+		CHECK(WarnsAbout(parsed, u"'floating_round_size' should be"_q));
+	}
+	for (const auto &value : {u"19%"_q, u"96%"_q, u"320px"_q, u"30 %"_q}) {
+		const auto parsed = Parse(u"[playback]\nfloating_round_size_mobile = '%1'"_q.arg(value));
+		CHECK_EQ(parsed.settings.playback.floatingRoundSizeMobilePercent, 0);
+		CHECK(WarnsAbout(parsed, u"'floating_round_size_mobile' should be"_q));
+	}
+	const auto number = Parse(u"[playback]\nfloating_round_size_mobile = 30"_q);
+	CHECK_EQ(number.settings.playback.floatingRoundSizeMobilePercent, 0);
+	CHECK(WarnsAbout(number, u"'floating_round_size_mobile' should be a string"_q));
+	CHECK(Purple::SettingsScope(u"playback"_q, u"floating_round_size"_q) == Purple::SettingScope::AppWide);
+	CHECK(Purple::SettingsScope(u"playback"_q, u"floating_round_size_mobile"_q) == Purple::SettingScope::AppWide);
+}
+
 // [playback] seek_step: one of four steps, 10 s unless the file says
 // otherwise.
 void TestPlaybackSeekStep() {
@@ -16644,6 +16698,7 @@ int main() {
 	TestSyncAndRecommended();
 	TestPlayback();
 	TestPlaybackSeekStep();
+	TestFloatingRoundSize();
 	TestRecording();
 	TestReservedHotkeys();
 	TestStories();

@@ -528,6 +528,12 @@ keeps the default. The sync review labels the table Playback.
 forward controls: `"5s"`, `"10s"`, `"15s"` or `"30s"`, read into
 `Playback::seekStepSeconds`. Any other value warns and keeps 10 s.
 
+The floating video message uses its in-chat diameter by default. The synced
+`[playback] floating_round_size` accepts `"chat"` or `"120px"` through `"480px"`
+for Desktop. `floating_round_size_mobile` accepts `"chat"` or `"20%"` through
+`"95%"` of the available short side for Android. Each client reads its own
+key, and invalid values warn and use `"chat"`.
+
 `purple/purple_playback.h` holds the rule both clients ask. A manual play makes
 a `VoiceQueueAnchor` with `AnchorForManualPlay(settings.playback, chat,
 startOutgoing)`: it is confined only when the setting is on, the chat is

@@ -2774,6 +2774,21 @@ SpliceResult AddList(
 	return result;
 }
 
+SpliceResult SetFloatingRoundSize(
+		const QString &text,
+		const QString &path,
+		FloatingRoundSizePlatform platform,
+		int size) {
+	const auto value = FloatingRoundSizeText(size, platform);
+	if (!ParseFloatingRoundSize(value, platform)) {
+		return Refuse(text, u"Floating round size is out of range."_q);
+	}
+	const auto key = (platform == FloatingRoundSizePlatform::Mobile)
+		? u"floating_round_size_mobile"_q
+		: u"floating_round_size"_q;
+	return SetTableString(text, path, u"playback"_q, key, value);
+}
+
 SpliceResult SetTableString(
 		const QString &text,
 		const QString &path,
