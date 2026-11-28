@@ -546,6 +546,13 @@ State ParseState(const QString &text, const QString &path) {
 		result.peekDeadlineUnix = deadline->value_or(int64(0));
 	}
 	if (const auto entries = root["account_peeks"].as_array()) {
+		// Older writers put overrides after the final array-table header.
+		// Recover that misplaced array when there is no root-level value.
+		if (!root.contains("overrides") && !entries->empty()) {
+			if (const auto last = entries->back().as_table()) {
+				result.overrides = ReadOverrides(*last);
+			}
+		}
 		for (const auto &entry : *entries) {
 			const auto table = entry.as_table();
 			if (!table) { continue; }
@@ -979,6 +986,8 @@ QString SerializeState(const State &state) {
 		.arg(Quoted(state.lastSentFingerprint));
 	result += u"last_imported_fingerprint = %1\n"_q
 		.arg(Quoted(state.lastImportedFingerprint));
+	// Root keys must be emitted before the first table header.
+	result += SerializeOverrides(state.overrides);
 	for (const auto &[account, peek] : state.accountPeeks) {
 		result += u"\n[[account_peeks]]\naccount = %1\nactive = %2\n"
 			"deadline_unix = %3\nended_by = %4\n"_q
@@ -986,7 +995,6 @@ QString SerializeState(const State &state) {
 			.arg(peek.deadlineUnix)
 			.arg(Quoted(PeekEndName(peek.ended)));
 	}
-	result += SerializeOverrides(state.overrides);
 	result += SerializeLastSeenTrades(state.lastSeenTrades);
 
 	const auto &cache = state.resolvedCache;
