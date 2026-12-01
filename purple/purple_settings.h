@@ -773,7 +773,7 @@ struct TimePulseLook {
 struct TimePulseSettings {
 	bool enabled = true;
 	int intervalSeconds = 300;
-	int idleAfterSeconds = 60;
+	int idleAfterSeconds = 120;
 	int resetAfterSeconds = 300;
 	bool label = true;
 	std::vector<TimePulseLevel> cycle = {

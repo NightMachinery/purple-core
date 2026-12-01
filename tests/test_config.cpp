@@ -5506,7 +5506,7 @@ void TestTimePulse() {
 	const auto defaults = Parse(QString()).settings.timePulse;
 	CHECK(defaults.enabled && defaults.label);
 	CHECK_EQ(defaults.intervalSeconds, 300);
-	CHECK_EQ(defaults.idleAfterSeconds, 60);
+	CHECK_EQ(defaults.idleAfterSeconds, 120);
 	CHECK_EQ(defaults.resetAfterSeconds, 300);
 	CHECK(defaults.levelAt(1) == Gentle);
 	CHECK(defaults.levelAt(2) == Stronger);
