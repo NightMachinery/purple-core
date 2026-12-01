@@ -532,7 +532,7 @@ use. It can be enabled independently of screen-time logging.
 enabled_p = true
 interval = "5m"
 cycle = ["gentle", "stronger", "gentle", "stronger", "gentle", "very_strong"]
-idle_after = "60s"
+idle_after = "120s"
 reset_after = "5m"
 label_p = true
 
