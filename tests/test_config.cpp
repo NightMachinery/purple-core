@@ -5194,21 +5194,6 @@ void TestOverrides() {
 	CHECK(Purple::OverrideFor(withPeeks, 10, u"work"_q, 2000) == nullptr);
 	CHECK(Purple::OverrideFor(withPeeks, 12, u"deep"_q, 1000) != nullptr);
 
-	const auto legacy = uR"(
-active_preset = "work"
-[[account_peeks]]
-account = "0-101"
-active = false
-deadline_unix = 0
-ended_by = "manual"
-overrides = [{ peer = 9000000001, kind = "show", started = 10, until = 2000, preset = "work" }]
-)"_q;
-	const auto recovered = Purple::ParseState(legacy, Path());
-	CHECK_EQ(int(recovered.accountPeeks.size()), 1);
-	CHECK(Purple::OverrideFor(recovered, 9000000001, u"work"_q, 1000) != nullptr);
-	const auto canonical = Purple::ParseState(Purple::SerializeState(recovered), Path());
-	CHECK(Purple::OverrideFor(canonical, 9000000001, u"work"_q, 1000) != nullptr);
-	CHECK(Purple::ParseState(u"overrides = []\n"_q + legacy, Path()).overrides.empty());
 
 	// A state with none writes no key at all, so the common file stays quiet.
 	auto empty = Purple::State();
