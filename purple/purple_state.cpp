@@ -546,13 +546,6 @@ State ParseState(const QString &text, const QString &path) {
 		result.peekDeadlineUnix = deadline->value_or(int64(0));
 	}
 	if (const auto entries = root["account_peeks"].as_array()) {
-		// Older writers put overrides after the final array-table header.
-		// Recover that misplaced array when there is no root-level value.
-		if (!root.contains("overrides") && !entries->empty()) {
-			if (const auto last = entries->back().as_table()) {
-				result.overrides = ReadOverrides(*last);
-			}
-		}
 		for (const auto &entry : *entries) {
 			const auto table = entry.as_table();
 			if (!table) { continue; }
