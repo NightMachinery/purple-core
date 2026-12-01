@@ -674,3 +674,15 @@ The shared [download policy](docs/playlist-downloads.md) keeps per-client file
 inventories separate, limits active jobs to two, and fences canceled callbacks.
 Run `tests/run.sh` to exercise it with the other core fixtures; set
 `PURPLE_CORE_TEST_BUILD` to keep generated test files outside the checkout.
+
+## Copying messages on Desktop
+
+```toml
+[copy]
+markdown_structure_p = true
+```
+
+Normal message copy recognizes Markdown-style lists, headings, quotes, fenced
+code and rules in the HTML clipboard format. Set this app-wide option to
+`false` to copy those markers literally. The HTML preserves indentation and
+repeated spaces in either mode.

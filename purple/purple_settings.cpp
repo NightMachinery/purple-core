@@ -2350,6 +2350,24 @@ void Expander::expandFolders(
 	return result;
 }
 
+[[nodiscard]] bool ReadCopyMarkdownStructure(
+		const SettingsReader &root,
+		std::vector<QString> &warnings) {
+	const auto node = root.get(SettingId::Copy);
+	if (!node) {
+		return true;
+	} else if (const auto table = node->as_table()) {
+		return ReadBool(
+			root,
+			*table,
+			SettingId::CopyMarkdownStructure,
+			u"copy"_q,
+			warnings).value_or(true);
+	}
+	warnings.push_back(u"'copy' should be a table (%1)."_q.arg(At(*node)));
+	return true;
+}
+
 [[nodiscard]] TimePulseSettings ReadTimePulse(
 		const SettingsReader &root,
 		std::vector<QString> &warnings) {
@@ -2590,6 +2608,7 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"playback"_q, SettingScope::AppWide },
 		{ u"recording"_q, SettingScope::AppWide },
 		{ u"screen_time"_q, SettingScope::AppWide },
+		{ u"copy"_q, SettingScope::AppWide },
 		{ u"time_pulse"_q, SettingScope::AppWide },
 		{ u"devices"_q, SettingScope::AppWide },
 		{ u"sync"_q, SettingScope::FileLocal },
@@ -3542,6 +3561,8 @@ std::vector<WorldClock> ReadWorldClocks(
 	result.settings.sync = ReadSync(root, result.warnings);
 	result.settings.lastSeen = ReadLastSeen(root, result.warnings);
 	result.settings.screenTime = ReadScreenTime(root, result.warnings);
+	result.settings.copyMarkdownStructure = ReadCopyMarkdownStructure(
+		root, result.warnings);
 	result.settings.timePulse = ReadTimePulse(root, result.warnings);
 	result.settings.worldClocks = ReadWorldClocks(root, result.warnings);
 	result.settings.hints = ReadHints(root, result.warnings);
@@ -3736,6 +3757,7 @@ QVariant EffectiveSettingValue(
 	case SettingId::PrivateChatQueue: return settings.playback.privateChatQueue;
 	case SettingId::AfterVoice: return VoiceName(settings.playback.afterVoice);
 	case SettingId::ResumeMusic: return settings.playback.resumeMusicAfterVoice;
+	case SettingId::CopyMarkdownStructure: return settings.copyMarkdownStructure;
 	case SettingId::TimePulseEnabled: return settings.timePulse.enabled;
 	case SettingId::TimePulseLabel: return settings.timePulse.label;
 	case SettingId::TimePulseInterval: return settings.timePulse.intervalSeconds;

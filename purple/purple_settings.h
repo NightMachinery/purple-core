@@ -1227,6 +1227,7 @@ struct Settings {
 	ScreenTime screenTime;
 	std::vector<WorldClock> worldClocks;
 	Playback playback;
+	bool copyMarkdownStructure = true;
 	TimePulseSettings timePulse;
 	Recording recording;
 	MediaReplySettings mediaReply;

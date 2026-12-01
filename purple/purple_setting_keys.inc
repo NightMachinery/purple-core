@@ -193,6 +193,8 @@ PURPLE_SETTING(ArchiveGroupTimed, "group", "archive.timed_download_by_class.grou
 PURPLE_SETTING(ArchiveChannelDays, "channel", "archive.days_by_class.channel", Integer, "@inherit", "Override history retention in days for channel chats", "1..36500")
 PURPLE_SETTING(ArchiveChannelTimed, "channel", "archive.timed_download_by_class.channel", Choice, "@inherit", "Override timed downloads for channel chats. On arrival requires the two-account receipt gate.", "off/on_open")
 
+PURPLE_SETTING(Copy, "copy", "copy", Table, "", "Copying messages", "")
+PURPLE_SETTING(CopyMarkdownStructure, "markdown_structure_p", "copy.markdown_structure_p", Boolean, "true", "Recognize Markdown structure in copied HTML", "")
 PURPLE_SETTING(TimePulse, "time_pulse", "time_pulse", Table, "", "Active use pulse reminders", "")
 PURPLE_SETTING(TimePulseEnabled, "enabled_p", "time_pulse.enabled_p", Boolean, "true", "Show time pulses", "")
 PURPLE_SETTING(TimePulseInterval, "interval", "time_pulse.interval", Duration, "\"5m\"", "Active time between pulses", "positive duration")

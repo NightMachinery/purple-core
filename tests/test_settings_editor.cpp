@@ -59,6 +59,7 @@ sync.send_after_save_p = true
 playback.after_voice = "resume_music"
 playback.floating_round_size = "320px"
 playback.floating_round_size_mobile = "30%"
+copy.markdown_structure_p = false
 time_pulse.enabled_p = true
 time_pulse.label_p = false
 time_pulse.interval = "1m"

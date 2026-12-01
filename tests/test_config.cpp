@@ -5557,6 +5557,27 @@ void TestHintSettings() {
 	CHECK(WarnsAbout(parse(u"symbols_p = 1"_q), u"symbols_p"_q));
 }
 
+void TestCopyMarkdownStructure() {
+	const auto address = Purple::SettingAddress{
+		u"copy"_q,
+		u"markdown_structure_p"_q,
+	};
+	const auto defaults = Parse(QString());
+	CHECK(defaults.settings.copyMarkdownStructure);
+	CHECK(Purple::EffectiveSettingValue(defaults.settings, address).toBool());
+	CHECK(Purple::SettingsScope(u"copy"_q, u"markdown_structure_p"_q)
+		== Purple::SettingScope::AppWide);
+
+	const auto disabled = Parse(u"[copy]\nmarkdown_structure_p = false\n"_q);
+	CHECK(disabled.warnings.empty());
+	CHECK(!disabled.settings.copyMarkdownStructure);
+	CHECK(!Purple::EffectiveSettingValue(disabled.settings, address).toBool());
+
+	const auto invalid = Parse(u"[copy]\nmarkdown_structure_p = 12\n"_q);
+	CHECK(!invalid.warnings.empty());
+	CHECK(invalid.settings.copyMarkdownStructure);
+}
+
 void TestTimePulse() {
 	Begin("time pulse settings");
 	using enum Purple::TimePulseLevel;
@@ -16985,6 +17006,7 @@ int main() {
 	TestHintSettings();
 	TestPlaybackSeekStep();
 	TestFloatingRoundSize();
+	TestCopyMarkdownStructure();
 	TestTimePulse();
 	TestRecording();
 	TestReservedHotkeys();
