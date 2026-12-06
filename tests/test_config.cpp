@@ -5583,6 +5583,25 @@ void TestTimePulse() {
 	using enum Purple::TimePulseLevel;
 	const auto defaults = Parse(QString()).settings.timePulse;
 	CHECK(defaults.enabled && defaults.label);
+	using Boldness = Purple::TimePulseBoldness;
+	CHECK(defaults.boldness == Boldness::Bold);
+	CHECK(Purple::SettingsScope(u"time_pulse"_q, u"boldness"_q) == Purple::SettingScope::AppWide);
+	for (const auto value : { Boldness::Subtle, Boldness::Normal, Boldness::Bold, Boldness::Intense }) {
+		const auto name = Purple::TimePulseBoldnessName(value);
+		const auto parsed = Parse(u"time_pulse.boldness = '%1'"_q.arg(name));
+		CHECK(parsed.ok() && parsed.warnings.empty() && parsed.settings.timePulse.boldness == value);
+		const auto appearance = Purple::TimePulseAppearanceFor(value);
+		CHECK(appearance.peakOpacity(0.) == 0.);
+		for (const auto level : { Gentle, Stronger }) {
+			const auto next = (level == Gentle) ? Stronger : VeryStrong;
+			CHECK(appearance.peakOpacity(defaults.look(level).strength)
+				< appearance.peakOpacity(defaults.look(next).strength));
+		}
+		CHECK(appearance.peakOpacity(1.) <= 1.);
+	}
+	const auto wrongType = Parse(u"time_pulse.boldness = 3"_q);
+	CHECK(wrongType.ok() && WarnsAbout(wrongType, u"boldness"_q));
+	CHECK(wrongType.settings.timePulse.boldness == Boldness::Bold);
 	CHECK_EQ(defaults.intervalSeconds, 300);
 	CHECK_EQ(defaults.idleAfterSeconds, 120);
 	CHECK_EQ(defaults.resetAfterSeconds, 300);
@@ -5628,6 +5647,7 @@ void TestTimePulse() {
 	const auto broken = Parse(uR"toml(
 		[time_pulse]
 		enabled_p = 1
+		boldness = "loud"
 		interval = "off"
 		idle_after = "0s"
 		reset_after = 10
@@ -5640,8 +5660,8 @@ void TestTimePulse() {
 	)toml"_q);
 	CHECK(broken.ok());
 	CHECK(broken.settings.timePulse == defaults);
-	CHECK_EQ(broken.warnings.size(), size_t(9));
-	for (const auto &key : {u"enabled_p"_q, u"interval"_q, u"idle_after"_q, u"reset_after"_q,
+	CHECK_EQ(broken.warnings.size(), size_t(10));
+	for (const auto &key : {u"enabled_p"_q, u"boldness"_q, u"interval"_q, u"idle_after"_q, u"reset_after"_q,
 			u"label_p"_q, u"cycle"_q, u"color"_q, u"strength"_q, u"breaths"_q}) {
 		CHECK(WarnsAbout(broken, key));
 	}

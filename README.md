@@ -525,11 +525,13 @@ when qualifying this change.
 ## Time pulse
 
 The synced `[time_pulse]` section configures a visual reminder for active
-use. It can be enabled independently of screen-time logging.
+use. It can be enabled independently of screen-time logging. Boldness changes
+how prominently every level appears and defaults to `bold` in older configs.
 
 ```toml
 [time_pulse]
 enabled_p = true
+boldness = "bold"
 interval = "5m"
 cycle = ["gentle", "stronger", "gentle", "stronger", "gentle", "very_strong"]
 idle_after = "120s"
@@ -552,7 +554,8 @@ strength = 0.72
 breaths = 3
 ```
 
-The three durations must be positive. The cycle must have at least one level
+Boldness accepts `subtle`, `normal`, `bold`, or `intense`. The three durations
+must be positive. The cycle must have at least one level
 and repeats at every completed interval. Colors use six RGB hex digits after
 a hash, strength ranges from 0 to 1, and breaths range from 1 to 5. Invalid
 values warn and keep their defaults.

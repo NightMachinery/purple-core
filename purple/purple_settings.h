@@ -817,6 +817,22 @@ enum class FloatingRoundSizePlatform { Desktop, Mobile };
 [[nodiscard]] QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform);
 
 enum class TimePulseLevel : uchar { Gentle, Stronger, VeryStrong };
+enum class TimePulseBoldness : uchar { Subtle, Normal, Bold, Intense };
+
+[[nodiscard]] QString TimePulseBoldnessName(TimePulseBoldness boldness);
+[[nodiscard]] std::optional<TimePulseBoldness> ParseTimePulseBoldness(const QString &text);
+
+struct TimePulseAppearance {
+	double depthScale = 1.;
+	double strengthGain = 0.;
+	double rimFraction = 0.;
+	double tintFraction = 0.;
+	double peakHold = 0.;
+
+	[[nodiscard]] double peakOpacity(double strength) const;
+};
+
+[[nodiscard]] TimePulseAppearance TimePulseAppearanceFor(TimePulseBoldness boldness);
 
 [[nodiscard]] QString TimePulseLevelName(TimePulseLevel level);
 [[nodiscard]] std::optional<TimePulseLevel> ParseTimePulseLevel(const QString &text);
@@ -835,6 +851,7 @@ struct TimePulseSettings {
 	int idleAfterSeconds = 120;
 	int resetAfterSeconds = 300;
 	bool label = true;
+	TimePulseBoldness boldness = TimePulseBoldness::Bold;
 	std::vector<TimePulseLevel> cycle = {
 		TimePulseLevel::Gentle, TimePulseLevel::Stronger,
 		TimePulseLevel::Gentle, TimePulseLevel::Stronger,

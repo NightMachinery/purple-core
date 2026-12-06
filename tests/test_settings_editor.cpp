@@ -310,6 +310,13 @@ void TestTimePulseEdits() {
 	CHECK(!level(u"breaths"_q, int64(6)).ok());
 	CHECK(level(u"color"_q, u"#265E9A"_q).ok());
 	CHECK(!level(u"color"_q, u"green"_q).ok());
+	const auto boldness = SettingAddress{u"time_pulse"_q, u"boldness"_q};
+	CHECK(EffectiveSettingValue(ParseSettings({}, {}).settings, boldness).toString() == u"bold"_q);
+	const auto intense = EditSettingScalar(source, revision, boldness, SettingScalar(u"intense"_q));
+	CHECK(intense.ok());
+	CHECK(ParseSettings(QString::fromUtf8(intense.bytes), {}).settings.timePulse.boldness
+		== TimePulseBoldness::Intense);
+	CHECK(!EditSettingScalar(source, revision, boldness, SettingScalar(u"loud"_q)).ok());
 	const auto interval = SettingAddress{u"time_pulse"_q, u"interval"_q};
 	CHECK(EditSettingScalar(source, revision, interval, SettingScalar(u"1m"_q)).ok());
 	CHECK(!EditSettingScalar(source, revision, interval, SettingScalar(u"off"_q)).ok());

@@ -703,6 +703,7 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 	case SettingId::Round:
 	case SettingId::SetVoice:
 	case SettingId::SetRound: return bool(ParseMediaReplyMode(value));
+	case SettingId::TimePulseBoldness: return bool(ParseTimePulseBoldness(value));
 	case SettingId::AfterVoice:
 		return value == u"resume_music"_q || value == u"unheard"_q || value == u"all_following"_q;
 	case SettingId::ArchiveTimedDownload:
