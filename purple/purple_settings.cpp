@@ -2066,6 +2066,13 @@ void WarnUnknownLists(
 	};
 	result.enabled = ReadBool(table, "enabled_p", context, warnings).value_or(result.enabled);
 	result.label = ReadBool(table, "label_p", context, warnings).value_or(result.label);
+	if (const auto text = ReadString(table, "boldness", context, warnings)) {
+		if (const auto value = ParseTimePulseBoldness(*text)) {
+			result.boldness = *value;
+		} else {
+			warnings.push_back(u"time_pulse: 'boldness' should be subtle, normal, bold or intense."_q);
+		}
+	}
 	result.intervalSeconds = duration("interval", result.intervalSeconds);
 	result.idleAfterSeconds = duration("idle_after", result.idleAfterSeconds);
 	result.resetAfterSeconds = duration("reset_after", result.resetAfterSeconds);
@@ -2798,6 +2805,49 @@ QString FloatingRoundSizeText(int size, FloatingRoundSizePlatform platform) {
 	return size == 0
 		? u"chat"_q
 		: QString::number(size) + (platform == FloatingRoundSizePlatform::Mobile ? u"%"_q : u"px"_q);
+}
+
+QString TimePulseBoldnessName(TimePulseBoldness boldness) {
+	switch (boldness) {
+	case TimePulseBoldness::Subtle: return u"subtle"_q;
+	case TimePulseBoldness::Normal: return u"normal"_q;
+	case TimePulseBoldness::Bold: return u"bold"_q;
+	case TimePulseBoldness::Intense: return u"intense"_q;
+	}
+	return {};
+}
+
+std::optional<TimePulseBoldness> ParseTimePulseBoldness(const QString &text) {
+	for (const auto value : { TimePulseBoldness::Subtle, TimePulseBoldness::Normal,
+			TimePulseBoldness::Bold, TimePulseBoldness::Intense }) {
+		if (text == TimePulseBoldnessName(value)) return value;
+	}
+	return std::nullopt;
+}
+
+double TimePulseAppearance::peakOpacity(double strength) const {
+	return strength * (1. + strengthGain * (strengthGain > 0. ? 1. - strength : 1.));
+}
+
+TimePulseAppearance TimePulseAppearanceFor(TimePulseBoldness boldness) {
+	switch (boldness) {
+	case TimePulseBoldness::Subtle: return { .70, -.38 };
+	case TimePulseBoldness::Normal: return {};
+	case TimePulseBoldness::Bold: return {
+		.depthScale = 1.65,
+		.strengthGain = .80,
+		.rimFraction = .045,
+		.peakHold = .20,
+	};
+	case TimePulseBoldness::Intense: return {
+		.depthScale = 2.15,
+		.strengthGain = 1.,
+		.rimFraction = .062,
+		.tintFraction = .12,
+		.peakHold = .32,
+	};
+	}
+	return {};
 }
 
 QString TimePulseLevelName(TimePulseLevel level) {
