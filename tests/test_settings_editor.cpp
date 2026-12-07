@@ -74,6 +74,7 @@ hints.symbols_p = false
 archive.days = 90
 archive.timed_download = "on_open"
 archive.days_by_class.direct = 30
+call_snapshot = { self_p = true, screens_p = false, quality = "best", labels_p = false, format = "jpeg", folder = "", copy_p = false }
 archive.timed_download_by_class.bot = "off"
 archive.chats."user:17" = {ordinary_on_arrival = true, timed_download = "off"}
 [[schedule.rulesets]]
