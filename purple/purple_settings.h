@@ -1219,6 +1219,24 @@ struct WorldClock {
 	friend bool operator==(const WorldClock &, const WorldClock &) = default;
 };
 
+struct CallSnapshotSettings {
+	enum class Quality { Best, Instant };
+	enum class Format { Jpeg, Png };
+
+	std::optional<bool> self = true;
+	std::optional<bool> screens = false;
+	std::optional<Quality> quality = Quality::Best;
+	std::optional<bool> labels = false;
+	std::optional<Format> format = Format::Jpeg;
+	std::optional<QString> folder = QString();
+	std::optional<bool> copy = false;
+
+	void keepLastValid(const CallSnapshotSettings &previous);
+	friend bool operator==(
+		const CallSnapshotSettings &,
+		const CallSnapshotSettings &) = default;
+};
+
 struct Settings {
 	// What the file says it is, as written. A file with no `version' at all is
 	// one - every file written before the key existed is - and that is read in
@@ -1252,6 +1270,7 @@ struct Settings {
 
 	// [devices], in file order.
 	std::vector<DeviceLabel> devices;
+	CallSnapshotSettings callSnapshot;
 	HintSettings hints;
 	Playlists playlists;
 

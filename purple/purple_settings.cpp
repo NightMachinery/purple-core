@@ -1981,6 +1981,65 @@ void Expander::expandFolders(
 	return result;
 }
 
+[[nodiscard]] CallSnapshotSettings ReadCallSnapshot(
+		const SettingsReader &root,
+		std::vector<QString> &warnings) {
+	using Quality = CallSnapshotSettings::Quality;
+	using Format = CallSnapshotSettings::Format;
+	auto result = CallSnapshotSettings();
+	const auto context = u"call_snapshot"_q;
+	const auto node = root.get(SettingId::CallSnapshot);
+	if (!node) {
+		return result;
+	}
+	const auto table = node->as_table();
+	if (!table) {
+		warnings.push_back(u"'call_snapshot' should be a table (%1)."_q.arg(At(*node)));
+		return { {}, {}, {}, {}, {}, {}, {} };
+	}
+	const auto readBool = [&](SettingId key, std::optional<bool> &field) {
+		if (root.get(*table, key)) {
+			field = ReadBool(root, *table, key, context, warnings);
+		}
+	};
+	const auto readChoice = [&]<typename Value>(
+			SettingId key,
+			std::optional<Value> &field,
+			const QString &first,
+			Value firstValue,
+			const QString &second,
+			Value secondValue) {
+		if (!root.get(*table, key)) {
+			return;
+		}
+		const auto text = ReadString(root, *table, key, context, warnings);
+		if (text == first) {
+			field = firstValue;
+		} else if (text == second) {
+			field = secondValue;
+		} else {
+			field.reset();
+			if (text) {
+				warnings.push_back(u"%1: '%2' should be \"%3\" or \"%4\"."_q
+					.arg(context, Text(KeyName(key)), first, second));
+			}
+		}
+	};
+	readBool(SettingId::CallSnapshotSelf, result.self);
+	readBool(SettingId::CallSnapshotScreens, result.screens);
+	readChoice(SettingId::CallSnapshotQuality, result.quality,
+		u"best"_q, Quality::Best, u"instant"_q, Quality::Instant);
+	readBool(SettingId::CallSnapshotLabels, result.labels);
+	readChoice(SettingId::CallSnapshotFormat, result.format,
+		u"jpeg"_q, Format::Jpeg, u"png"_q, Format::Png);
+	if (root.get(*table, SettingId::CallSnapshotFolder)) {
+		result.folder = ReadString(
+			root, *table, SettingId::CallSnapshotFolder, context, warnings);
+	}
+	readBool(SettingId::CallSnapshotCopy, result.copy);
+	return result;
+}
+
 [[nodiscard]] Playlists ReadPlaylists(
 		const SettingsReader &root,
 		std::vector<QString> &warnings) {
@@ -2611,6 +2670,7 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"recent"_q, SettingScope::AppWide },
 		{ u"overrides"_q, SettingScope::AppWide },
 		{ u"suggestions"_q, SettingScope::AppWide },
+		{ u"call_snapshot"_q, SettingScope::AppWide },
 		{ u"hints"_q, SettingScope::AppWide },
 		{ u"playback"_q, SettingScope::AppWide },
 		{ u"recording"_q, SettingScope::AppWide },
@@ -3356,6 +3416,16 @@ QString WeekdayName(int day) {
 		: names[day - 1];
 }
 
+void CallSnapshotSettings::keepLastValid(const CallSnapshotSettings &previous) {
+	if (!self) self = previous.self;
+	if (!screens) screens = previous.screens;
+	if (!quality) quality = previous.quality;
+	if (!labels) labels = previous.labels;
+	if (!format) format = previous.format;
+	if (!folder) folder = previous.folder;
+	if (!copy) copy = previous.copy;
+}
+
 const List *Settings::list(const QString &name) const {
 	const auto i = std::find_if(
 		lists.begin(),
@@ -3615,6 +3685,7 @@ std::vector<WorldClock> ReadWorldClocks(
 		root, result.warnings);
 	result.settings.timePulse = ReadTimePulse(root, result.warnings);
 	result.settings.worldClocks = ReadWorldClocks(root, result.warnings);
+	result.settings.callSnapshot = ReadCallSnapshot(root, result.warnings);
 	result.settings.hints = ReadHints(root, result.warnings);
 	result.settings.playback = ReadPlayback(root, result.warnings);
 	result.settings.recording = ReadRecording(root, result.warnings);
@@ -3836,6 +3907,21 @@ QVariant EffectiveSettingValue(
 		settings.playback.floatingRoundSizePixels, FloatingRoundSizePlatform::Desktop);
 	case SettingId::FloatingRoundSizeMobile: return FloatingRoundSizeText(
 		settings.playback.floatingRoundSizeMobilePercent, FloatingRoundSizePlatform::Mobile);
+	case SettingId::CallSnapshotSelf: return OptionalValue(settings.callSnapshot.self);
+	case SettingId::CallSnapshotScreens: return OptionalValue(settings.callSnapshot.screens);
+	case SettingId::CallSnapshotLabels: return OptionalValue(settings.callSnapshot.labels);
+	case SettingId::CallSnapshotCopy: return OptionalValue(settings.callSnapshot.copy);
+	case SettingId::CallSnapshotFolder: return OptionalValue(settings.callSnapshot.folder);
+	case SettingId::CallSnapshotQuality: {
+		const auto quality = settings.callSnapshot.quality;
+		if (!quality) return {};
+		return (*quality == CallSnapshotSettings::Quality::Best) ? u"best"_q : u"instant"_q;
+	}
+	case SettingId::CallSnapshotFormat: {
+		const auto format = settings.callSnapshot.format;
+		if (!format) return {};
+		return (*format == CallSnapshotSettings::Format::Jpeg) ? u"jpeg"_q : u"png"_q;
+	}
 	case SettingId::HintSymbols: return settings.hints.symbols;
 	case SettingId::HintBadgeOpacity: return OptionalValue(settings.hints.opacityPercent);
 	case SettingId::PrivateListening: return settings.playback.privateListening;

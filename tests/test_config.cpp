@@ -5536,6 +5536,42 @@ void TestPlayback() {
 	}
 }
 
+void TestCallSnapshotSettings() {
+	Begin("call snapshot settings");
+	using Settings = Purple::CallSnapshotSettings;
+
+	const auto defaults = Parse(u"[call_snapshot]\n"_q);
+	CHECK(defaults.warnings.empty());
+	CHECK(defaults.settings.callSnapshot == Settings());
+
+	const auto configured = Parse(u"[call_snapshot]\n"
+		"self_p = false\nscreens_p = true\nquality = 'instant'\n"
+		"labels_p = true\nformat = 'png'\nfolder = '~/Photos'\n"
+		"copy_p = true\n"_q);
+	const auto previous = configured.settings.callSnapshot;
+	CHECK(configured.warnings.empty());
+	CHECK(previous.self == false);
+	CHECK(previous.screens == true);
+	CHECK(previous.quality == Settings::Quality::Instant);
+	CHECK(previous.labels == true);
+	CHECK(previous.format == Settings::Format::Png);
+	CHECK(previous.folder == u"~/Photos"_q);
+	CHECK(previous.copy == true);
+
+	auto invalid = Parse(u"[call_snapshot]\n"
+		"self_p = 1\nscreens_p = 'false'\nquality = 'fast'\n"
+		"labels_p = 1\nformat = 'gif'\nfolder = false\n"
+		"copy_p = 1\n"_q);
+	CHECK_EQ(invalid.warnings.size(), 7);
+	invalid.settings.callSnapshot.keepLastValid(previous);
+	CHECK(invalid.settings.callSnapshot == previous);
+	auto missing = defaults.settings.callSnapshot;
+	missing.keepLastValid(previous);
+	CHECK(missing == Settings());
+	CHECK(Purple::SettingsScope(QString(), u"call_snapshot"_q)
+		== Purple::SettingScope::AppWide);
+}
+
 void TestHintSettings() {
 	Begin("hint symbols and fill opacity");
 	const auto parse = [](QString body) {
@@ -17023,6 +17059,7 @@ int main() {
 	TestAddStoryButton();
 	TestSyncAndRecommended();
 	TestPlayback();
+	TestCallSnapshotSettings();
 	TestHintSettings();
 	TestPlaybackSeekStep();
 	TestFloatingRoundSize();

@@ -15,6 +15,10 @@ The Desktop privacy cover reads an ordered list from
 
 Desktop keyboard hints use the app-wide `[hints]` table. `symbols_p` defaults to true and `badge_opacity_percent` accepts 60 through 100 (default 80).
 
+Desktop call snapshot preferences are app-wide under `[call_snapshot]`.
+The Desktop app uses the table to choose which video streams to include,
+how to compose the image, and where to save it.
+
 ## Account identity and local choices
 
 The account-key and device-local TOML codecs are covered by the standalone
