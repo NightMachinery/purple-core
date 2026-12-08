@@ -1220,16 +1220,16 @@ struct WorldClock {
 };
 
 struct CallSnapshotSettings {
-	enum class Quality { Best, Instant };
+	enum class Quality { Both, Best, Instant };
 	enum class Format { Jpeg, Png };
 
 	std::optional<bool> self = true;
 	std::optional<bool> screens = false;
-	std::optional<Quality> quality = Quality::Best;
+	std::optional<Quality> quality = Quality::Both;
 	std::optional<bool> labels = false;
 	std::optional<Format> format = Format::Jpeg;
 	std::optional<QString> folder = QString();
-	std::optional<bool> copy = false;
+	std::optional<bool> copy = true;
 
 	void keepLastValid(const CallSnapshotSettings &previous);
 	friend bool operator==(

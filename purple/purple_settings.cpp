@@ -2005,33 +2005,35 @@ void Expander::expandFolders(
 	const auto readChoice = [&]<typename Value>(
 			SettingId key,
 			std::optional<Value> &field,
-			const QString &first,
-			Value firstValue,
-			const QString &second,
-			Value secondValue) {
+			std::initializer_list<std::pair<QString, Value>> choices) {
 		if (!root.get(*table, key)) {
 			return;
 		}
 		const auto text = ReadString(root, *table, key, context, warnings);
-		if (text == first) {
-			field = firstValue;
-		} else if (text == second) {
-			field = secondValue;
-		} else {
-			field.reset();
-			if (text) {
-				warnings.push_back(u"%1: '%2' should be \"%3\" or \"%4\"."_q
-					.arg(context, Text(KeyName(key)), first, second));
+		if (text) {
+			for (const auto &[name, value] : choices) {
+				if (*text == name) {
+					field = value;
+					return;
+				}
 			}
+			warnings.push_back(u"%1: '%2' should be one of %3."_q
+				.arg(context, Text(KeyName(key)), Text(DescribeSetting(key).constraints)));
 		}
+		field.reset();
 	};
 	readBool(SettingId::CallSnapshotSelf, result.self);
 	readBool(SettingId::CallSnapshotScreens, result.screens);
-	readChoice(SettingId::CallSnapshotQuality, result.quality,
-		u"best"_q, Quality::Best, u"instant"_q, Quality::Instant);
+	readChoice(SettingId::CallSnapshotQuality, result.quality, {
+		{ u"both"_q, Quality::Both },
+		{ u"best"_q, Quality::Best },
+		{ u"instant"_q, Quality::Instant },
+	});
 	readBool(SettingId::CallSnapshotLabels, result.labels);
-	readChoice(SettingId::CallSnapshotFormat, result.format,
-		u"jpeg"_q, Format::Jpeg, u"png"_q, Format::Png);
+	readChoice(SettingId::CallSnapshotFormat, result.format, {
+		{ u"jpeg"_q, Format::Jpeg },
+		{ u"png"_q, Format::Png },
+	});
 	if (root.get(*table, SettingId::CallSnapshotFolder)) {
 		result.folder = ReadString(
 			root, *table, SettingId::CallSnapshotFolder, context, warnings);
@@ -3915,7 +3917,13 @@ QVariant EffectiveSettingValue(
 	case SettingId::CallSnapshotQuality: {
 		const auto quality = settings.callSnapshot.quality;
 		if (!quality) return {};
-		return (*quality == CallSnapshotSettings::Quality::Best) ? u"best"_q : u"instant"_q;
+		using Quality = CallSnapshotSettings::Quality;
+		switch (*quality) {
+		case Quality::Both: return u"both"_q;
+		case Quality::Best: return u"best"_q;
+		case Quality::Instant: return u"instant"_q;
+		}
+		return {};
 	}
 	case SettingId::CallSnapshotFormat: {
 		const auto format = settings.callSnapshot.format;

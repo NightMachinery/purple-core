@@ -5543,11 +5543,17 @@ void TestCallSnapshotSettings() {
 	const auto defaults = Parse(u"[call_snapshot]\n"_q);
 	CHECK(defaults.warnings.empty());
 	CHECK(defaults.settings.callSnapshot == Settings());
+	CHECK(defaults.settings.callSnapshot.quality == Settings::Quality::Both);
+	CHECK(defaults.settings.callSnapshot.copy == true);
+	CHECK(Parse(u"[call_snapshot]\nquality = 'best'\n"_q).settings.callSnapshot.quality
+		== Settings::Quality::Best);
+	CHECK(Parse(u"[call_snapshot]\nquality = 'both'\n"_q).settings.callSnapshot.quality
+		== Settings::Quality::Both);
 
 	const auto configured = Parse(u"[call_snapshot]\n"
 		"self_p = false\nscreens_p = true\nquality = 'instant'\n"
 		"labels_p = true\nformat = 'png'\nfolder = '~/Photos'\n"
-		"copy_p = true\n"_q);
+		"copy_p = false\n"_q);
 	const auto previous = configured.settings.callSnapshot;
 	CHECK(configured.warnings.empty());
 	CHECK(previous.self == false);
@@ -5556,7 +5562,7 @@ void TestCallSnapshotSettings() {
 	CHECK(previous.labels == true);
 	CHECK(previous.format == Settings::Format::Png);
 	CHECK(previous.folder == u"~/Photos"_q);
-	CHECK(previous.copy == true);
+	CHECK(previous.copy == false);
 
 	auto invalid = Parse(u"[call_snapshot]\n"
 		"self_p = 1\nscreens_p = 'false'\nquality = 'fast'\n"
