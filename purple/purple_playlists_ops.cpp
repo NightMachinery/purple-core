@@ -964,6 +964,62 @@ PlaylistEditResult UndoPlaylistOperation(
 	return FinalizeEdit(library, std::move(next), undo.playlistId, std::move(redo), selfUserId);
 }
 
+QByteArray LikedPlaylistEntropy() {
+	// Base32 "purplelikedsongs".
+	static constexpr char bytes[] = {
+		char(0x7d), char(0x22), char(0xf5), char(0x91), char(0x68),
+		char(0x51), char(0x07), char(0x27), char(0x34), char(0xd2),
+	};
+	static_assert(sizeof(bytes) == kPlaylistIdEntropyBytes);
+	return QByteArray(bytes, sizeof(bytes));
+}
+
+QString LikedPlaylistId() {
+	return FormatPlaylistId(LikedPlaylistEntropy()).value_or(QString());
+}
+
+PlaylistEditResult ToggleLikedSongs(
+		const PlaylistLibrary &library,
+		const std::vector<PlaylistAddSongInput> &songs,
+		uint64_t nowMs,
+		uint64_t selfUserId) {
+	const auto id = LikedPlaylistId();
+	if (songs.empty()) {
+		return Refuse(library, PlaylistEditError::InvalidValue, id);
+	}
+	const auto i = library.playlists.find(id);
+	const auto live = (i != library.playlists.end())
+		&& !i->second.isPartial()
+		&& !i->second.deleted->value;
+	if (live) {
+		const auto visible = PlaylistVisibleSongIds(i->second);
+		const auto liked = std::all_of(songs.begin(), songs.end(), [&](const auto &song) {
+			return std::find(visible.begin(), visible.end(), song.documentId) != visible.end();
+		});
+		if (!liked) {
+			return AddPlaylistSongs(library, id, songs, nowMs, selfUserId);
+		}
+		auto ids = std::vector<uint64_t>();
+		ids.reserve(songs.size());
+		for (const auto &song : songs) {
+			ids.push_back(song.documentId);
+		}
+		return RemovePlaylistSongs(library, id, ids, nowMs, selfUserId);
+	}
+	const auto prepared = (i == library.playlists.end())
+		? CreatePlaylist(library, QString::fromLatin1(kLikedPlaylistTitle),
+			LikedPlaylistEntropy(), nowMs, selfUserId)
+		: RestorePlaylist(library, id, nowMs, selfUserId);
+	if (!prepared) {
+		return prepared;
+	}
+	auto added = AddPlaylistSongs(prepared.library, id, songs, nowMs, selfUserId);
+	if (!added) {
+		return Refuse(library, added.error, id);
+	}
+	return added;
+}
+
 std::vector<uint64_t> PlaylistVisibleSongIds(const Playlist &playlist) {
 	if (!playlist.songs) {
 		return {};

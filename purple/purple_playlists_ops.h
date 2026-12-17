@@ -184,6 +184,21 @@ struct PlaylistListEntry {
 [[nodiscard]] std::vector<uint64_t> PlaylistVisibleSongIds(
 	const Playlist &playlist);
 
+// The built-in Liked playlist has the same id, pl-purplelikedsongs, on every
+// device, so likes merge like any other playlist edit when libraries sync.
+inline constexpr auto kLikedPlaylistTitle = "Liked";
+[[nodiscard]] QByteArray LikedPlaylistEntropy();
+[[nodiscard]] QString LikedPlaylistId();
+
+// Unlikes the songs when every one is already in Liked, else adds the
+// missing ones. Creates Liked on first use and restores it if deleted.
+// The result's addedCount or removedCount says which happened.
+[[nodiscard]] PlaylistEditResult ToggleLikedSongs(
+	const PlaylistLibrary &library,
+	const std::vector<PlaylistAddSongInput> &songs,
+	uint64_t nowMs,
+	uint64_t selfUserId = 0);
+
 [[nodiscard]] std::vector<PlaylistListEntry> ListVisiblePlaylists(
 	const PlaylistLibrary &library,
 	const std::map<QString, uint64_t> &recentUseMs = {});

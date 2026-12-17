@@ -111,6 +111,48 @@ void TestFormatPlaylistId() {
 	CHECK(!FormatPlaylistId(QByteArray(11, '\0')).has_value());
 }
 
+void TestLikedPlaylist() {
+	CHECK(LikedPlaylistId() == u"pl-purplelikedsongs"_s);
+	CHECK(IsPlaylistId(LikedPlaylistId()));
+	CHECK(FormatPlaylistId(LikedPlaylistEntropy()) == LikedPlaylistId());
+
+	const auto empty = ToggleLikedSongs(PlaylistLibrary(), {}, 100);
+	CHECK(!empty);
+	CHECK(empty.error == PlaylistEditError::InvalidValue);
+
+	// The first like creates Liked under its fixed id.
+	const auto a = MakeSongInput(11, ChannelPeer(5), 1);
+	const auto b = MakeSongInput(12, ChannelPeer(5), 2);
+	const auto first = ToggleLikedSongs(PlaylistLibrary(), { a }, 100);
+	CHECK(first);
+	CHECK(first.playlistId == LikedPlaylistId());
+	CHECK(first.addedCount == 1);
+	const auto &liked = first.library.playlists.at(LikedPlaylistId());
+	CHECK(liked.title->value == u"Liked"_s);
+	CHECK(PlaylistVisibleSongIds(liked) == std::vector<uint64_t>{ 11 });
+
+	// A mixed selection adds the missing songs and keeps the liked one.
+	const auto mixed = ToggleLikedSongs(first.library, { a, b }, 200);
+	CHECK(mixed);
+	CHECK(mixed.addedCount == 1);
+	CHECK(mixed.removedCount == 0);
+	CHECK(PlaylistVisibleSongIds(mixed.library.playlists.at(LikedPlaylistId())).size() == 2);
+
+	// When every song is liked, the same toggle unlikes them all.
+	const auto unliked = ToggleLikedSongs(mixed.library, { a, b }, 300);
+	CHECK(unliked);
+	CHECK(unliked.removedCount == 2);
+	CHECK(PlaylistVisibleSongIds(unliked.library.playlists.at(LikedPlaylistId())).empty());
+
+	// A deleted Liked comes back on the next like instead of colliding.
+	const auto deleted = DeletePlaylist(mixed.library, LikedPlaylistId(), 400);
+	CHECK(deleted);
+	const auto restored = ToggleLikedSongs(deleted.library, { b }, 500);
+	CHECK(restored);
+	CHECK(!restored.library.playlists.at(LikedPlaylistId()).deleted->value);
+	CHECK(restored.addedCount + restored.unchangedCount >= 1);
+}
+
 void TestCreateAndUndoCreate() {
 	PlaylistLibrary lib;
 	const auto entropy = MakeEntropy(0x12);
@@ -838,6 +880,7 @@ void TestLocalEditSizeCap() {
 
 int main() {
 	TestFormatPlaylistId();
+	TestLikedPlaylist();
 	TestCreateAndUndoCreate();
 	TestLifecycleAndRefusals();
 	TestAddRelinkRemoveReorderAndUndo();
