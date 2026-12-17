@@ -894,6 +894,7 @@ struct Playback {
 struct HintSettings {
 	std::optional<int> opacityPercent = 80;
 	bool symbols = true;
+	int timeoutSeconds = 180;
 	friend bool operator==(const HintSettings &, const HintSettings &) = default;
 };
 

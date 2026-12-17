@@ -25,6 +25,7 @@ PURPLE_SETTING(Playback, "playback", "playback", Table, "", "Media playback", ""
 PURPLE_SETTING(Hints, "hints", "hints", Table, "", "Keyboard hint badges", "")
 PURPLE_SETTING(HintBadgeOpacity, "badge_opacity_percent", "hints.badge_opacity_percent", Integer, "80", "Opacity of the hint badge fill", "60..100")
 PURPLE_SETTING(HintSymbols, "symbols_p", "hints.symbols_p", Boolean, "true", "Show category symbols on hints", "")
+PURPLE_SETTING(HintTimeout, "timeout_seconds", "hints.timeout_seconds", Integer, "180", "Seconds before idle window hints close (0 = never)", "0..3600")
 PURPLE_SETTING(CallSnapshot, "call_snapshot", "call_snapshot", Table, "", "Call snapshots", "")
 PURPLE_SETTING(CallSnapshotSelf, "self_p", "call_snapshot.self_p", Boolean, "true", "Include my camera", "")
 PURPLE_SETTING(CallSnapshotScreens, "screens_p", "call_snapshot.screens_p", Boolean, "false", "Include screen shares alongside cameras", "")

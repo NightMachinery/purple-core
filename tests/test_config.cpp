@@ -5597,6 +5597,15 @@ void TestHintSettings() {
 		CHECK(WarnsAbout(invalid, u"badge_opacity_percent"_q));
 	}
 	CHECK(WarnsAbout(parse(u"symbols_p = 1"_q), u"symbols_p"_q));
+	CHECK(defaults.settings.hints.timeoutSeconds == 180);
+	for (const auto value : { 0, 1, 180, 3600 }) {
+		CHECK(parse(u"timeout_seconds = %1"_q.arg(value)).settings.hints.timeoutSeconds == value);
+	}
+	for (const auto value : { u"-1"_q, u"3601"_q, u"true"_q, u"'180'"_q }) {
+		const auto invalid = parse(u"timeout_seconds = "_q + value);
+		CHECK(invalid.settings.hints.timeoutSeconds == 180);
+		CHECK(WarnsAbout(invalid, u"timeout_seconds"_q));
+	}
 }
 
 void TestCopyMarkdownStructure() {

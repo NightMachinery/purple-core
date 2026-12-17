@@ -728,6 +728,9 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 		if (id == SettingId::HintBadgeOpacity) {
 			return *integer >= 60 && *integer <= 100;
 		}
+		if (id == SettingId::HintTimeout) {
+			return *integer >= 0 && *integer <= 3600;
+		}
 		return descriptor.codec == SettingCodec::Integer
 			&& *integer <= (id == SettingId::Version ? kHighestSettingsVersion : INT_MAX)
 			&& *integer >= (id == SettingId::Version ? 1

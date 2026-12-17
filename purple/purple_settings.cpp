@@ -1978,6 +1978,14 @@ void Expander::expandFolders(
 			result.opacityPercent.reset();
 		}
 	}
+	if (const auto timeout = root.get(*table, SettingId::HintTimeout)) {
+		const auto number = timeout->as_integer();
+		if (number && number->get() >= 0 && number->get() <= 3600) {
+			result.timeoutSeconds = int(number->get());
+		} else {
+			warnings.push_back(u"hints: 'timeout_seconds' requires an integer from 0 to 3600 (%1)."_q.arg(At(*timeout)));
+		}
+	}
 	return result;
 }
 
@@ -3932,6 +3940,7 @@ QVariant EffectiveSettingValue(
 	}
 	case SettingId::HintSymbols: return settings.hints.symbols;
 	case SettingId::HintBadgeOpacity: return OptionalValue(settings.hints.opacityPercent);
+	case SettingId::HintTimeout: return settings.hints.timeoutSeconds;
 	case SettingId::PrivateListening: return settings.playback.privateListening;
 	case SettingId::AutoSync: return settings.playlists.autoSync;
 	case SettingId::MenuItem: return settings.playlists.menuItem;

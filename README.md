@@ -13,7 +13,7 @@ The Desktop privacy cover reads an ordered list from
 `privacy_screen.world_clocks` in app-wide settings. Each entry has an IANA
 `zone` and may specify a public `label`. Weather preferences are device-local.
 
-Desktop keyboard hints use the app-wide `[hints]` table. `symbols_p` defaults to true and `badge_opacity_percent` accepts 60 through 100 (default 80).
+Desktop keyboard hints use the app-wide `[hints]` table. `symbols_p` defaults to true and `badge_opacity_percent` accepts 60 through 100 (default 80). `timeout_seconds` closes idle window hints after that many seconds (default 180, 0 never).
 
 Desktop call snapshot preferences are app-wide under `[call_snapshot]`.
 The Desktop app uses the table to choose which video streams to include,
