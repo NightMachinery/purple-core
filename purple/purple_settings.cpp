@@ -3628,6 +3628,19 @@ std::vector<WorldClock> ReadWorldClocks(
 	return result;
 }
 
+std::optional<QString> ReadWeatherTown(
+		const SettingsReader &root,
+		std::vector<QString> &warnings) {
+	const auto node = root.get(SettingId::PrivacyScreen);
+	const auto table = node ? node->as_table() : nullptr;
+	if (!table || !root.get(*table, SettingId::WeatherTown)) {
+		return std::nullopt;
+	}
+	const auto town = ReadString(
+		root, *table, SettingId::WeatherTown, u"privacy_screen"_q, warnings);
+	return town ? std::make_optional(town->simplified().left(80)) : std::nullopt;
+}
+
 [[nodiscard]] ParseResult ReadSettingsTree(
 		const toml::table &table,
 		bool trace = false) {
@@ -3695,6 +3708,7 @@ std::vector<WorldClock> ReadWorldClocks(
 		root, result.warnings);
 	result.settings.timePulse = ReadTimePulse(root, result.warnings);
 	result.settings.worldClocks = ReadWorldClocks(root, result.warnings);
+	result.settings.weatherTown = ReadWeatherTown(root, result.warnings);
 	result.settings.callSnapshot = ReadCallSnapshot(root, result.warnings);
 	result.settings.hints = ReadHints(root, result.warnings);
 	result.settings.playback = ReadPlayback(root, result.warnings);
@@ -3917,6 +3931,7 @@ QVariant EffectiveSettingValue(
 		settings.playback.floatingRoundSizePixels, FloatingRoundSizePlatform::Desktop);
 	case SettingId::FloatingRoundSizeMobile: return FloatingRoundSizeText(
 		settings.playback.floatingRoundSizeMobilePercent, FloatingRoundSizePlatform::Mobile);
+	case SettingId::WeatherTown: return OptionalValue(settings.weatherTown);
 	case SettingId::CallSnapshotSelf: return OptionalValue(settings.callSnapshot.self);
 	case SettingId::CallSnapshotScreens: return OptionalValue(settings.callSnapshot.screens);
 	case SettingId::CallSnapshotLabels: return OptionalValue(settings.callSnapshot.labels);

@@ -11,7 +11,9 @@ rules about data are far easier to prove outside a running app than inside one.
 
 The Desktop privacy cover reads an ordered list from
 `privacy_screen.world_clocks` in app-wide settings. Each entry has an IANA
-`zone` and may specify a public `label`. Weather preferences are device-local.
+`zone` and may specify a public `label`. `privacy_screen.weather_town` names the
+town for the cover's forecast on every device. When it is empty or missing, the
+app uses its device-local weather preferences.
 
 Desktop keyboard hints use the app-wide `[hints]` table. `symbols_p` defaults to true and `badge_opacity_percent` accepts 60 through 100 (default 80). `timeout_seconds` closes idle window hints after that many seconds (default 180, 0 never).
 

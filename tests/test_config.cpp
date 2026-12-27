@@ -16964,8 +16964,25 @@ world_clocks = [
 	CHECK(!config.warnings.empty());
 }
 
+void TestPrivacyWeatherTown() {
+	const auto town = [](const QString &line) {
+		return Purple::ParseSettings(u"[privacy_screen]\n"_q + line, {});
+	};
+	CHECK(!town({}).settings.weatherTown);
+	const auto set = town(u"weather_town = \"  San   Jose, US \""_q);
+	CHECK(set.warnings.empty());
+	CHECK(set.settings.weatherTown == u"San Jose, US"_q);
+	CHECK(set.settings.worldClocks.empty());
+	const auto blank = town(u"weather_town = \"\""_q);
+	CHECK(blank.settings.weatherTown == QString());
+	const auto wrong = town(u"weather_town = 5"_q);
+	CHECK(!wrong.settings.weatherTown);
+	CHECK(!wrong.warnings.empty());
+}
+
 int main() {
 	TestPrivacyWorldClocks();
+	TestPrivacyWeatherTown();
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
 	TestSetAccountWorkModeSplice();

@@ -1262,6 +1262,7 @@ struct Settings {
 	LastSeen lastSeen;
 	ScreenTime screenTime;
 	std::vector<WorldClock> worldClocks;
+	std::optional<QString> weatherTown;
 	Playback playback;
 	bool copyMarkdownStructure = true;
 	TimePulseSettings timePulse;

@@ -37,6 +37,7 @@ playlists.menu_item_p = false
 recording.headset_p = false
 screen_time.budgets = [123, {target = "all", per_day = "45m"}]
 privacy_screen.world_clocks = [{zone = "Asia/Tehran", label = "Tehran"}]
+privacy_screen.weather_town = "Oslo"
 schedule.enabled_p = true
 schedule.rules = [{from = "22:00", to = "06:00", preset = "work", days = ["mon"]}]
 devices."x.y" = " fixture "
@@ -148,6 +149,9 @@ days = ["sat"]
 		u"privacy_screen"_q, u"world_clocks"_q, size_t(0), u"zone"_q };
 	CHECK(observed(SettingId::WorldClockZone, worldClock));
 	CHECK(SettingsScope(worldClock) == SettingScope::AppWide);
+	const auto weatherTown = SettingAddress{ u"privacy_screen"_q, u"weather_town"_q };
+	CHECK(SettingsScope(weatherTown) == SettingScope::AppWide);
+	CHECK(EffectiveSettingValue(traced.settings, weatherTown) == QVariant(u"Oslo"_q));
 	CHECK(EffectiveSettingValue(traced.settings, headset) == QVariant(false));
 	CHECK(EffectiveSettingValue(traced.settings, nestedDays).toStringList().size() == 1);
 	CHECK(EffectiveSettingValue(traced.settings,

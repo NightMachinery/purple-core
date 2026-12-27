@@ -42,6 +42,7 @@ PURPLE_SETTING(PrivacyScreen, "privacy_screen", "privacy_screen", Table, "", "Ma
 PURPLE_SETTING(WorldClocks, "world_clocks", "privacy_screen.world_clocks", Array, "[]", "Additional clocks shown on the privacy cover", "")
 PURPLE_SETTING(WorldClockZone, "zone", "privacy_screen.world_clocks.[].zone", String, "@required", "IANA time zone", "")
 PURPLE_SETTING(WorldClockLabel, "label", "privacy_screen.world_clocks.[].label", String, "", "Optional public clock label", "")
+PURPLE_SETTING(WeatherTown, "weather_town", "privacy_screen.weather_town", String, "\"\"", "Town for the privacy cover weather, empty to use the choice in Settings", "")
 PURPLE_SETTING(ScreenTime, "screen_time", "screen_time", Table, "", "Local activity tracking and limits", "")
 PURPLE_SETTING(Premium, "premium", "premium", Table, "", "Local Premium features", "")
 PURPLE_SETTING(Music, "music", "music", Future, "", "Reserved namespace", "")
