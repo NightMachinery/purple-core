@@ -27,8 +27,8 @@ dependencies or another sync representation.
 
 ## Local choices
 
-`ParseLocalChoice(text, path)` reads `global_account`, `root_file_account` and
-`[account_work_mode]`. Only TOML syntax errors set `error`. A malformed known
+`ParseLocalChoice(text, path)` reads `global_account`, `root_file_account`,
+`[account_work_mode]` and `privacy_screen.weather_town`. Only TOML syntax errors set `error`. A malformed known
 field produces a warning and leaves that choice unset, or leaves the affected
 account on `Own`. Unknown root keys and tables are ignored. There is no
 version field in this local-file contract, so an unknown `version` key does

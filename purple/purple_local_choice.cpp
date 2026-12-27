@@ -113,6 +113,16 @@ std::optional<AccountKey> ParseAccountKey(const QString &text) {
 	return AccountKey{ text[0] == QChar('1') ? 1 : 0, userId };
 }
 
+QString NormalizeWeatherTown(const QString &text) {
+	auto result = QString();
+	for (const auto ch : text.simplified()) {
+		if (ch.category() != QChar::Other_Control) {
+			result += ch;
+		}
+	}
+	return result.left(80).trimmed();
+}
+
 LocalChoiceParseResult ParseLocalChoice(
 		const QString &text,
 		const QString &path) {
@@ -161,6 +171,19 @@ LocalChoiceParseResult ParseLocalChoice(
 				}
 				result.choice.accountWorkMode.emplace(key, *mode);
 			}
+		}
+	}
+	if (const auto node = root.get("privacy_screen")) {
+		const auto table = node->as_table();
+		const auto town = table ? table->get("weather_town") : nullptr;
+		const auto value = town
+			? town->value<std::string_view>()
+			: std::nullopt;
+		if (value) {
+			result.choice.weatherTown = NormalizeWeatherTown(Text(*value));
+		} else if (!table || town) {
+			result.warnings.push_back(u"privacy_screen.weather_town must be "
+				"text in a table; using the synced town."_q);
 		}
 	}
 	if (result.choice.globalAccount) {
@@ -282,6 +305,13 @@ std::optional<QString> SerializeLocalChoice(
 			result += u"\"%1\" = \"%2\"%3\n"_q
 				.arg(key, value, NameComment(*account, displayName));
 		}
+	}
+	if (const auto town = NormalizeWeatherTown(choice.weatherTown);
+		!town.isEmpty()) {
+		auto quoted = town;
+		quoted.replace('\\', u"\\\\"_q).replace('"', u"\\\""_q);
+		result += u"\n# This device's weather town. It wins over the synced one.\n"
+			"[privacy_screen]\nweather_town = \""_q + quoted + u"\"\n"_q;
 	}
 	return result;
 }

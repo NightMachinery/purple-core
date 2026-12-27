@@ -7,6 +7,8 @@ option) any later version.
 */
 #include "purple/purple_settings.h"
 
+#include "purple/purple_local_choice.h"
+
 #include <QtCore/QStringList>
 #include <QtCore/QTimeZone>
 
@@ -3638,7 +3640,7 @@ std::optional<QString> ReadWeatherTown(
 	}
 	const auto town = ReadString(
 		root, *table, SettingId::WeatherTown, u"privacy_screen"_q, warnings);
-	return town ? std::make_optional(town->simplified().left(80)) : std::nullopt;
+	return town ? std::make_optional(NormalizeWeatherTown(*town)) : std::nullopt;
 }
 
 [[nodiscard]] ParseResult ReadSettingsTree(

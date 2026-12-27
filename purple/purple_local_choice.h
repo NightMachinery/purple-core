@@ -54,6 +54,8 @@ struct LocalChoice {
 	std::optional<AccountKey> globalAccount;
 	std::optional<AccountKey> rootFileAccount;
 	std::map<QString, AccountWorkMode> accountWorkMode;
+	// This device's own weather town. It wins over the synced one.
+	QString weatherTown;
 };
 
 struct LocalChoiceParseResult {
@@ -65,6 +67,9 @@ struct LocalChoiceParseResult {
 		return error.isEmpty();
 	}
 };
+
+// One line of at most 80 characters, without control characters.
+[[nodiscard]] QString NormalizeWeatherTown(const QString &text);
 
 using AccountDisplayName = std::function<QString(const AccountKey &)>;
 

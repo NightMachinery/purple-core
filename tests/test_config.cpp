@@ -16980,9 +16980,41 @@ void TestPrivacyWeatherTown() {
 	CHECK(!wrong.warnings.empty());
 }
 
+void TestLocalWeatherTown() {
+	const auto parse = [](const QString &text) {
+		return ParseLocalChoice(text, u"local.toml"_q);
+	};
+	const auto owner = u"root_file_account = \"0-42\"\n"_q;
+	const auto none = parse(owner);
+	CHECK(none.choice.weatherTown.isEmpty());
+	CHECK(none.warnings.empty());
+	const auto written = SerializeLocalChoice(none.choice);
+	CHECK(written && !written->contains(u"weather_town"_q));
+	const auto set = parse(owner
+		+ u"[privacy_screen]\nweather_town = '  a \"b\\c  '\n"_q);
+	CHECK(set.warnings.empty());
+	CHECK(set.choice.weatherTown == u"a \"b\\c"_q);
+	// Repairing the owner record rewrites the whole file, so it must survive.
+	const auto kept = SerializeLocalChoice(set.choice);
+	CHECK(kept.has_value());
+	if (kept) {
+		const auto again = parse(*kept);
+		CHECK(again.ok() && again.warnings.empty());
+		CHECK(again.choice.weatherTown == set.choice.weatherTown);
+	}
+	for (const auto &bad : { u"privacy_screen = 5\n"_q,
+			u"[privacy_screen]\nweather_town = 5\n"_q }) {
+		const auto wrong = parse(bad);
+		CHECK(wrong.ok() && wrong.warnings.size() == 1);
+		CHECK(wrong.choice.weatherTown.isEmpty());
+	}
+	CHECK(parse(u"[privacy_screen]\nother = 5\n"_q).warnings.empty());
+}
+
 int main() {
 	TestPrivacyWorldClocks();
 	TestPrivacyWeatherTown();
+	TestLocalWeatherTown();
 	TestSpliceBomAndEscapedListNames();
 	TestSetListMembersAndComments();
 	TestSetAccountWorkModeSplice();
