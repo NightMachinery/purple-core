@@ -540,6 +540,7 @@ how prominently every level appears and defaults to `bold` in older configs.
 enabled_p = true
 boldness = "bold"
 interval = "5m"
+duration = "20s"
 cycle = ["gentle", "stronger", "gentle", "stronger", "gentle", "very_strong"]
 idle_after = "120s"
 reset_after = "5m"
@@ -561,8 +562,9 @@ strength = 0.72
 breaths = 3
 ```
 
-Boldness accepts `subtle`, `normal`, `bold`, or `intense`. The three durations
-must be positive. The cycle must have at least one level
+Boldness accepts `subtle`, `normal`, `bold`, or `intense`. `duration` is how
+long one pulse lasts, whatever its number of breaths; one longer than the
+interval is cut to it. All four times must be positive. The cycle must have at least one level
 and repeats at every completed interval. Colors use six RGB hex digits after
 a hash, strength ranges from 0 to 1, and breaths range from 1 to 5. Invalid
 values warn and keep their defaults.

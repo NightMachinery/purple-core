@@ -64,6 +64,7 @@ copy.markdown_structure_p = false
 time_pulse.enabled_p = true
 time_pulse.label_p = false
 time_pulse.interval = "1m"
+time_pulse.duration = "15s"
 time_pulse.idle_after = "45s"
 time_pulse.reset_after = "7m"
 time_pulse.cycle = ["gentle", "very_strong"]

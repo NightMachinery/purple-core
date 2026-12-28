@@ -5662,6 +5662,8 @@ void TestTimePulse() {
 	CHECK(defaults.levelAt(6) == VeryStrong);
 	CHECK(defaults.levelAt(7) == Gentle);
 	CHECK(defaults.levelAt(12) == VeryStrong);
+	CHECK_EQ(defaults.durationSeconds, 20);
+	CHECK_EQ(defaults.shownSeconds(), 20);
 	CHECK_EQ(defaults.look(Gentle).breaths, 1);
 	CHECK_EQ(defaults.look(Stronger).breaths, 2);
 	CHECK_EQ(defaults.look(VeryStrong).breaths, 3);
@@ -5672,6 +5674,7 @@ void TestTimePulse() {
 		enabled_p = false
 		label_p = false
 		interval = "1m"
+		duration = "90s"
 		idle_after = "45s"
 		reset_after = "6m"
 		cycle = ["very_strong", "gentle"]
@@ -5686,6 +5689,8 @@ void TestTimePulse() {
 	const auto &pulse = changed.settings.timePulse;
 	CHECK(!pulse.enabled && !pulse.label);
 	CHECK_EQ(pulse.intervalSeconds, 60);
+	CHECK_EQ(pulse.durationSeconds, 90);
+	CHECK_EQ(pulse.shownSeconds(), 60);
 	CHECK_EQ(pulse.idleAfterSeconds, 45);
 	CHECK_EQ(pulse.resetAfterSeconds, 360);
 	CHECK(pulse.levelAt(1) == VeryStrong && pulse.levelAt(2) == Gentle && pulse.levelAt(3) == VeryStrong);
@@ -5700,6 +5705,7 @@ void TestTimePulse() {
 		enabled_p = 1
 		boldness = "loud"
 		interval = "off"
+		duration = "0s"
 		idle_after = "0s"
 		reset_after = 10
 		label_p = "true"
@@ -5711,8 +5717,8 @@ void TestTimePulse() {
 	)toml"_q);
 	CHECK(broken.ok());
 	CHECK(broken.settings.timePulse == defaults);
-	CHECK_EQ(broken.warnings.size(), size_t(10));
-	for (const auto &key : {u"enabled_p"_q, u"boldness"_q, u"interval"_q, u"idle_after"_q, u"reset_after"_q,
+	CHECK_EQ(broken.warnings.size(), size_t(11));
+	for (const auto &key : {u"enabled_p"_q, u"boldness"_q, u"interval"_q, u"duration"_q, u"idle_after"_q, u"reset_after"_q,
 			u"label_p"_q, u"cycle"_q, u"color"_q, u"strength"_q, u"breaths"_q}) {
 		CHECK(WarnsAbout(broken, key));
 	}

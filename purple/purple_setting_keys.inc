@@ -209,6 +209,7 @@ PURPLE_SETTING(TimePulse, "time_pulse", "time_pulse", Table, "", "Active use pul
 PURPLE_SETTING(TimePulseEnabled, "enabled_p", "time_pulse.enabled_p", Boolean, "true", "Show time pulses", "")
 PURPLE_SETTING(TimePulseBoldness, "boldness", "time_pulse.boldness", Choice, "\"bold\"", "How prominently the pulse is drawn", "subtle/normal/bold/intense")
 PURPLE_SETTING(TimePulseInterval, "interval", "time_pulse.interval", Duration, "\"5m\"", "Active time between pulses", "positive duration")
+PURPLE_SETTING(TimePulseDuration, "duration", "time_pulse.duration", Duration, "\"20s\"", "How long each pulse lasts", "positive duration, at most the interval")
 PURPLE_SETTING(TimePulseCycle, "cycle", "time_pulse.cycle", Array, "[\"gentle\", \"stronger\", \"gentle\", \"stronger\", \"gentle\", \"very_strong\"]", "Repeating levels", "non-empty")
 PURPLE_SETTING(TimePulseIdleAfter, "idle_after", "time_pulse.idle_after", Duration, "\"120s\"", "Time without input before pausing", "positive duration")
 PURPLE_SETTING(TimePulseResetAfter, "reset_after", "time_pulse.reset_after", Duration, "\"5m\"", "Break that resets the cycle", "positive duration")

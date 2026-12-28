@@ -2471,6 +2471,7 @@ void Expander::expandFolders(
 		}
 	}
 	result.intervalSeconds = duration(SettingId::TimePulseInterval, result.intervalSeconds);
+	result.durationSeconds = duration(SettingId::TimePulseDuration, result.durationSeconds);
 	result.idleAfterSeconds = duration(SettingId::TimePulseIdleAfter, result.idleAfterSeconds);
 	result.resetAfterSeconds = duration(SettingId::TimePulseResetAfter, result.resetAfterSeconds);
 	if (const auto cycle = root.get(table, SettingId::TimePulseCycle)) {
@@ -3316,6 +3317,10 @@ TimePulseLevel TimePulseSettings::levelAt(std::uint64_t completedIntervals) cons
 		: cycle[(completedIntervals ? completedIntervals - 1 : 0) % cycle.size()];
 }
 
+int TimePulseSettings::shownSeconds() const {
+	return std::min(durationSeconds, intervalSeconds);
+}
+
 const TimePulseLook &TimePulseSettings::look(TimePulseLevel level) const {
 	return levels[size_t(level)];
 }
@@ -3909,6 +3914,7 @@ QVariant EffectiveSettingValue(
 	case SettingId::TimePulseBoldness: return TimePulseBoldnessName(settings.timePulse.boldness);
 	case SettingId::TimePulseLabel: return settings.timePulse.label;
 	case SettingId::TimePulseInterval: return settings.timePulse.intervalSeconds;
+	case SettingId::TimePulseDuration: return settings.timePulse.durationSeconds;
 	case SettingId::TimePulseIdleAfter: return settings.timePulse.idleAfterSeconds;
 	case SettingId::TimePulseResetAfter: return settings.timePulse.resetAfterSeconds;
 	case SettingId::TimePulseCycle: {

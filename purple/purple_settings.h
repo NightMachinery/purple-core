@@ -848,6 +848,7 @@ struct TimePulseLook {
 struct TimePulseSettings {
 	bool enabled = true;
 	int intervalSeconds = 300;
+	int durationSeconds = 20;
 	int idleAfterSeconds = 120;
 	int resetAfterSeconds = 300;
 	bool label = true;
@@ -865,6 +866,9 @@ struct TimePulseSettings {
 
 	// The first completed interval is numbered 1.
 	[[nodiscard]] TimePulseLevel levelAt(std::uint64_t completedIntervals) const;
+	// How long one pulse shows: a longer duration than the interval would
+	// run into the next pulse.
+	[[nodiscard]] int shownSeconds() const;
 	[[nodiscard]] const TimePulseLook &look(TimePulseLevel level) const;
 	friend bool operator==(const TimePulseSettings &, const TimePulseSettings &) = default;
 };

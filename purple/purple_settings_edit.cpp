@@ -760,6 +760,7 @@ void EraseAssignment(toml::table &tree, SettingAddress path, const SettingAddres
 		if (!seconds) return false;
 		switch (descriptor.id) {
 		case SettingId::TimePulseInterval:
+		case SettingId::TimePulseDuration:
 		case SettingId::TimePulseIdleAfter:
 		case SettingId::TimePulseResetAfter: return *seconds > 0;
 		case SettingId::SeekStep: return *seconds == 5 || *seconds == 10 || *seconds == 15 || *seconds == 30;
