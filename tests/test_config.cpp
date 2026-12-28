@@ -16988,7 +16988,7 @@ void TestPrivacyWeatherTown() {
 
 void TestLocalWeatherTown() {
 	const auto parse = [](const QString &text) {
-		return ParseLocalChoice(text, u"local.toml"_q);
+		return Purple::ParseLocalChoice(text, u"local.toml"_q);
 	};
 	const auto owner = u"root_file_account = \"0-42\"\n"_q;
 	const auto none = parse(owner);
