@@ -25,6 +25,7 @@ option) any later version.
 #include <vector>
 
 #ifdef __APPLE__
+#include <mach/mach.h>
 #include <malloc/malloc.h>
 #endif
 
@@ -46,6 +47,36 @@ void Check(bool ok, const char *expr, int line) {
 }
 
 #define CHECK(cond) Check(bool(cond), #cond, __LINE__)
+
+#ifdef __APPLE__
+struct HeapUse {
+	size_t size_in_use = 0;
+	size_t max_size_in_use = 0;
+};
+
+[[nodiscard]] HeapUse ReadHeapUse() {
+	malloc_statistics_t heap{};
+	malloc_zone_statistics(nullptr, &heap);
+	if (heap.max_size_in_use) {
+		return { heap.size_in_use, heap.max_size_in_use };
+	}
+	// macOS 27.3 always reports a zero heap peak: use the process footprint.
+	task_vm_info_data_t info{};
+	auto count = mach_msg_type_number_t(TASK_VM_INFO_COUNT);
+	const auto result = task_info(
+		mach_task_self(),
+		TASK_VM_INFO,
+		reinterpret_cast<task_info_t>(&info),
+		&count);
+	CHECK(result == KERN_SUCCESS);
+	return {
+		size_t(info.phys_footprint),
+		size_t(std::max(
+			int64_t(info.phys_footprint),
+			info.ledger_phys_footprint_peak)),
+	};
+}
+#endif
 
 [[nodiscard]] uint32_t ReadLe32(const QByteArray &bytes, qsizetype offset) {
 	uint32_t value = 0;
@@ -347,8 +378,7 @@ void TestRealAllocatorBoundBeforeLargeFixtures() {
 	WriteLe32(bomb34TinyIsize, bomb34TinyIsize.size() - 4, 17U);
 
 #ifdef __APPLE__
-	malloc_statistics_t beforeFailures{};
-	malloc_zone_statistics(nullptr, &beforeFailures);
+	const auto beforeFailures = ReadHeapUse();
 #endif
 	const auto decBad16 = DecodePlaylistBytes(badCrc16);
 	CHECK(decBad16.status == PlaylistCodecStatus::Invalid);
@@ -365,21 +395,18 @@ void TestRealAllocatorBoundBeforeLargeFixtures() {
 	CHECK(decBomb34TinyIsize.error == PlaylistCodecError::UncompressedSizeLimit);
 	CHECK(decBomb34TinyIsize.bytes.isEmpty());
 #ifdef __APPLE__
-	malloc_statistics_t afterFailures{};
-	malloc_zone_statistics(nullptr, &afterFailures);
+	const auto afterFailures = ReadHeapUse();
 	// Pass 1 must abort 16 MiB bad-CRC and bombs using only ~32 KiB scratch + zlib state.
 	CHECK(afterFailures.max_size_in_use >= beforeFailures.size_in_use);
 	CHECK(afterFailures.max_size_in_use - beforeFailures.size_in_use < size_t(2) * 1024 * 1024);
 #endif
 
 #ifdef __APPLE__
-	malloc_statistics_t beforeDecode32{};
-	malloc_zone_statistics(nullptr, &beforeDecode32);
+	const auto beforeDecode32 = ReadHeapUse();
 #endif
 	const auto dec32 = DecodePlaylistBytes(valid32);
 #ifdef __APPLE__
-	malloc_statistics_t afterDecode32{};
-	malloc_zone_statistics(nullptr, &afterDecode32);
+	const auto afterDecode32 = ReadHeapUse();
 #endif
 	CHECK(bool(dec32));
 	CHECK(dec32.bytes.size() == kPlaylistRecordMaximumUncompressedBytes);
@@ -393,13 +420,11 @@ void TestRealAllocatorBoundBeforeLargeFixtures() {
 #endif
 
 #ifdef __APPLE__
-	malloc_statistics_t beforeEncode32{};
-	malloc_zone_statistics(nullptr, &beforeEncode32);
+	const auto beforeEncode32 = ReadHeapUse();
 #endif
 	const auto enc32 = EncodePlaylistBytes(dec32.bytes);
 #ifdef __APPLE__
-	malloc_statistics_t afterEncode32{};
-	malloc_zone_statistics(nullptr, &afterEncode32);
+	const auto afterEncode32 = ReadHeapUse();
 #endif
 	CHECK(bool(enc32));
 	CHECK(enc32.bytes.size() < 64 * 1024);
