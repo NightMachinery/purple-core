@@ -100,6 +100,15 @@ struct SpliceResult {
 	const std::vector<PeerIdValue> &ids,
 	const MemberTitle &title);
 
+// The same array for the people pinned in the search panel's frequent contacts,
+// [suggestions] pinned. The table is appended when the file has none. Refuses
+// a table written inline or as dotted keys, like the other writers.
+[[nodiscard]] SpliceResult SetSuggestionPinned(
+	const QString &text,
+	const QString &path,
+	const std::vector<PeerIdValue> &ids,
+	const MemberTitle &title);
+
 // Appends a new empty [lists.x] table, just after the last one already there so
 // the lists stay together. The list is created and nothing else: no preset
 // names it yet, so it changes nothing until one does.

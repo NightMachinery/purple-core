@@ -941,6 +941,7 @@ struct Fragment {
 	switch (id) {
 	case SettingId::Members:
 	case SettingId::PresetPins:
+	case SettingId::SuggestionPins:
 	case SettingId::ViewPins: return node.is_integer();
 	case SettingId::Kinds: return string && bool(ParseChatKind(text));
 	case SettingId::TimePulseCycle: return string && bool(ParseTimePulseLevel(text));

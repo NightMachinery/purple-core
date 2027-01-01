@@ -2680,6 +2680,87 @@ SpliceResult SetPresetPinned(
 		});
 }
 
+SpliceResult SetSuggestionPinned(
+		const QString &text,
+		const QString &path,
+		const std::vector<PeerIdValue> &ids,
+		const MemberTitle &title) {
+	const auto parse = [&](const QString &source) {
+		const auto utf8 = source.toUtf8();
+		return toml::parse(
+			std::string_view(utf8.constData(), utf8.size()),
+			path.toStdString());
+	};
+	const auto problem = [](const toml::parse_error &error) {
+		return u"%1:%2: %3"_q
+			.arg(error.source().begin.line)
+			.arg(error.source().begin.column)
+			.arg(Text(error.description()));
+	};
+	auto parsed = parse(text);
+	if (!parsed) {
+		return Refuse(text, problem(parsed.error()));
+	}
+	auto source = text;
+	if (const auto node = parsed.table().get("suggestions")) {
+		const auto table = node->as_table();
+		const auto line = int(node->source().begin.line);
+		const auto lines = text.split('\n');
+		if (!table
+			|| table->is_inline()
+			|| line < 1
+			|| line > lines.size()
+			|| !DeclaresTable(lines[line - 1], u"suggestions"_q)) {
+			return Refuse(text, u"[suggestions] is not written as a table; give "
+				"it a [suggestions] header before pinning from the app."_q);
+		}
+	} else if (ids.empty()) {
+		return Unchanged(text);
+	} else {
+		const auto ending = text.contains(u"\r\n"_q) ? u"\r\n"_q : u"\n"_q;
+		if (!source.isEmpty()) {
+			if (!source.endsWith('\n')) {
+				source += ending;
+			}
+			source += ending;
+		}
+		source += u"[suggestions]"_q + ending;
+		parsed = parse(source);
+		if (!parsed) {
+			return Refuse(text, problem(parsed.error()));
+		}
+	}
+	const auto table = parsed.table().get_as<toml::table>("suggestions");
+	if (!table) {
+		return Refuse(text, u"could not add [suggestions]."_q);
+	}
+	auto result = SetPinnedIn(
+		source,
+		*table,
+		u"[suggestions]"_q,
+		std::string_view(),
+		ids,
+		title,
+		[&](const QString &edited) {
+			const auto now = parse(edited);
+			if (!now) {
+				return u"the edit would not parse back (%1)"_q
+					.arg(problem(now.error()));
+			}
+			const auto kept = now.table().get_as<toml::table>("suggestions");
+			const auto array = kept
+				? kept->get_as<toml::array>("pinned")
+				: nullptr;
+			return (array && IdsOf(*array) == ids)
+				? QString()
+				: u"the edit left [suggestions] pinning the wrong people"_q;
+		});
+	if (!result.ok()) {
+		result.text = text;
+	}
+	return result;
+}
+
 SpliceResult AddList(
 		const QString &text,
 		const QString &path,

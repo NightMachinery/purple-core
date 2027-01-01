@@ -127,6 +127,8 @@ PURPLE_SETTING(AppliesTo, "applies_to", "recent.applies_to", Choice, "\"already_
 PURPLE_SETTING(HideScope, "hide_scope", "overrides.hide_scope", Choice, "\"keep_in_folder_but_exclude_from_badge_count\"", "Scope of manual hide", "hide_everywhere/keep_in_folder_but_exclude_from_badge_count/keep_in_folder")
 PURPLE_SETTING(HideInvisible, "hide_invisible_p", "suggestions.hide_invisible_p", Boolean, "true", "Hide invisible chats in suggestions", "")
 PURPLE_SETTING(RecommendedChannels, "recommended_channels_p", "suggestions.recommended_channels_p", Boolean, "false", "Show recommended channels", "")
+PURPLE_SETTING(SuggestionPins, "pinned", "suggestions.pinned", Array, "[]", "People pinned first in frequent contacts", "peer-id")
+PURPLE_SETTING(SuggestionPinsWhenOff, "pinned_when_off_p", "suggestions.pinned_when_off_p", Boolean, "true", "Keep pinned people while frequent contacts are off", "")
 PURPLE_SETTING(SendAfterSave, "send_after_save_p", "sync.send_after_save_p", Boolean, "false", "Send settings to Saved Messages after saves", "")
 PURPLE_SETTING(PrivateChatQueue, "private_chat_queue_p", "playback.private_chat_queue_p", Boolean, "true", "Confine private voice queues to the peer's messages", "")
 PURPLE_SETTING(AfterVoice, "after_voice", "playback.after_voice", Choice, "\"unheard\"", "What plays after a voice message", "resume_music/unheard/all_following")

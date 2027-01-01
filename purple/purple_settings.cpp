@@ -1789,6 +1789,26 @@ void Expander::expandFolders(
 		u"suggestions"_q,
 		warnings
 	).value_or(false);
+	if (const auto pinned = root.get(table, SettingId::SuggestionPins)) {
+		if (const auto array = pinned->as_array()) {
+			result.pinned = ReadIds(
+				*array,
+				u"suggestions"_q,
+				u"'pinned'"_q,
+				warnings);
+		} else {
+			warnings.push_back(
+				u"suggestions: 'pinned' should be an array (%1)."_q
+					.arg(At(*pinned)));
+		}
+	}
+	result.pinnedWhenOff = ReadBool(
+		root,
+		table,
+		SettingId::SuggestionPinsWhenOff,
+		u"suggestions"_q,
+		warnings
+	).value_or(true);
 	return result;
 }
 
@@ -2682,7 +2702,10 @@ const std::vector<SettingsScopeTable> &SettingsScopeRegistry() {
 		{ u"peek"_q, SettingScope::AppWide },
 		{ u"recent"_q, SettingScope::AppWide },
 		{ u"overrides"_q, SettingScope::AppWide },
-		{ u"suggestions"_q, SettingScope::AppWide },
+		{ u"suggestions"_q, SettingScope::AppWide, {
+			{ u"suggestions"_q, u"pinned"_q, SettingScope::FileLocal },
+			{ u"suggestions"_q, u"pinned_when_off_p"_q, SettingScope::PerAccount },
+		} },
 		{ u"call_snapshot"_q, SettingScope::AppWide },
 		{ u"hints"_q, SettingScope::AppWide },
 		{ u"playback"_q, SettingScope::AppWide },
@@ -3905,6 +3928,8 @@ QVariant EffectiveSettingValue(
 	case SettingId::HideScope: return HideScopeName(settings.overrides.hideScope);
 	case SettingId::HideInvisible: return settings.suggestions.hideInvisible;
 	case SettingId::RecommendedChannels: return settings.suggestions.recommendedChannels;
+	case SettingId::SuggestionPins: return PeerValues(settings.suggestions.pinned);
+	case SettingId::SuggestionPinsWhenOff: return settings.suggestions.pinnedWhenOff;
 	case SettingId::SendAfterSave: return settings.sync.sendAfterSave;
 	case SettingId::PrivateChatQueue: return settings.playback.privateChatQueue;
 	case SettingId::AfterVoice: return VoiceName(settings.playback.afterVoice);

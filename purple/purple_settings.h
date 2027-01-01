@@ -792,6 +792,14 @@ struct Suggestions {
 	// Asked under every preset, Normal included, because it is a claim about
 	// the strip itself rather than about what a preset lets through.
 	bool recommendedChannels = false;
+
+	// The people pinned at the head of the search panel's frequent contacts,
+	// in order. They belong to one account, so the key is file-local: another
+	// account does not inherit them from the app-wide file.
+	std::vector<PeerIdValue> pinned;
+
+	// Whether those pins stay there while frequent contacts are switched off.
+	bool pinnedWhenOff = true;
 	friend bool operator==(const Suggestions &, const Suggestions &) = default;
 };
 

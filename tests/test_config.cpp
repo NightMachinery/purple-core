@@ -5215,6 +5215,98 @@ overrides = [
 	CHECK_EQ(broken.overrides.front().peer, Purple::PeerIdValue(1));
 }
 
+// The people pinned in the search panel. They are one account's own, so the
+// app-wide file never lends them out, while the switch beside them is inherited.
+void TestSuggestionPins() {
+	Begin("suggestion pins");
+
+	const auto title = [](Purple::PeerIdValue id) {
+		return (id == 7) ? u"Seven"_q : QString();
+	};
+	const auto silent = Parse(u"[suggestions]\nhide_invisible_p = false\n"_q);
+	CHECK(silent.ok());
+	CHECK(silent.settings.suggestions.pinned.empty());
+	CHECK(silent.settings.suggestions.pinnedWhenOff);
+
+	const auto read = Parse(
+		u"[suggestions]\npinned = [7, 8, 7]\npinned_when_off_p = false\n"_q);
+	CHECK(read.ok());
+	CHECK(read.warnings.empty());
+	CHECK_EQ(
+		read.settings.suggestions.pinned,
+		(std::vector<Purple::PeerIdValue>{ 7, 8 }));
+	CHECK(!read.settings.suggestions.pinnedWhenOff);
+	CHECK(WarnsAbout(
+		Parse(u"[suggestions]\npinned = 7\n"_q),
+		u"'pinned' should be an array"_q));
+
+	// No file, no table, a table with other keys, and Windows line endings.
+	for (const auto &before : {
+			QString(),
+			u"# mine"_q,
+			u"version = 2\n[sync]\nsend_after_save_p = true\n"_q,
+			u"[suggestions] # note\nhide_invisible_p = false # keep\n[peek]\n"_q,
+			u"[peek]\r\nauto_off = \"60s\"\r\n"_q }) {
+		const auto added = Purple::SetSuggestionPinned(
+			before, Path(), { 7, 8 }, title);
+		CHECK(added.ok());
+		CHECK(added.changed);
+		CHECK(added.text.contains(u"# Seven"_q));
+		for (const auto &line : before.split('\n')) {
+			CHECK(added.text.contains(line));
+		}
+		CHECK_EQ(added.text.count(u"[suggestions]"_q), 1);
+		if (before.contains('\r')) {
+			CHECK_EQ(added.text.count('\n'), added.text.count(u"\r\n"_q));
+		}
+		CHECK_EQ(
+			Parse(added.text).settings.suggestions.pinned,
+			(std::vector<Purple::PeerIdValue>{ 7, 8 }));
+		CHECK(!Purple::SetSuggestionPinned(
+			added.text, Path(), { 7, 8 }, title).changed);
+		const auto moved = Purple::SetSuggestionPinned(
+			added.text, Path(), { 8, 9, 7 }, title);
+		CHECK_EQ(
+			Parse(moved.text).settings.suggestions.pinned,
+			(std::vector<Purple::PeerIdValue>{ 8, 9, 7 }));
+		const auto cleared = Purple::SetSuggestionPinned(
+			moved.text, Path(), {}, title);
+		CHECK(cleared.ok());
+		CHECK(Parse(cleared.text).settings.suggestions.pinned.empty());
+	}
+	CHECK(!Purple::SetSuggestionPinned(u"[peek]\n"_q, Path(), {}, title).changed);
+	for (const auto &refusedText : {
+			u"suggestions = { hide_invisible_p = false }\n"_q,
+			u"suggestions.hide_invisible_p = false\n"_q,
+			u"suggestions = 1\n"_q,
+			u"[suggestions]\npinned = 7\n"_q,
+			u"[suggestions\n"_q }) {
+		const auto refused = Purple::SetSuggestionPinned(
+			refusedText, Path(), { 7 }, title);
+		CHECK(!refused.ok());
+		CHECK(!refused.changed);
+		CHECK_EQ(refused.text, refusedText);
+	}
+
+	const auto global = u"[suggestions]\npinned = [1, 2]\n"
+		"pinned_when_off_p = false\nhide_invisible_p = false\n"_q;
+	const auto other = Purple::LayerSettings(
+		global, Path(), u"version = 2\n"_q, u"account.toml"_q);
+	CHECK(other.effective.settings.suggestions.pinned.empty());
+	CHECK(!other.effective.settings.suggestions.pinnedWhenOff);
+	CHECK(!other.effective.settings.suggestions.hideInvisible);
+	const auto own = Purple::LayerSettings(
+		global,
+		Path(),
+		u"version = 2\n[suggestions]\npinned = [3]\npinned_when_off_p = true\n"_q,
+		u"account.toml"_q);
+	CHECK_EQ(
+		own.effective.settings.suggestions.pinned,
+		(std::vector<Purple::PeerIdValue>{ 3 }));
+	CHECK(own.effective.settings.suggestions.pinnedWhenOff);
+	CHECK(!own.effective.settings.suggestions.hideInvisible);
+}
+
 // The two keys added for the Android screens: one global, one per preset, both
 // defaulting to true and both read in silence by a build that predates them.
 void TestSuggestionsAndArchive() {
@@ -15747,6 +15839,9 @@ void TestSettingsScopeAndRemoval() {
 	CHECK(SettingsScope(QString(), u"version"_q) == SettingScope::FileLocal);
 	CHECK(SettingsScope(QString(), u"list_order"_q) == SettingScope::AppWide);
 	CHECK(SettingsScope(u"sync"_q, u"send_after_save_p"_q) == SettingScope::FileLocal);
+	CHECK(SettingsScope(u"suggestions"_q, u"pinned"_q) == SettingScope::FileLocal);
+	CHECK(SettingsScope(u"suggestions"_q, u"pinned_when_off_p"_q) == SettingScope::PerAccount);
+	CHECK(SettingsScope(u"suggestions"_q, u"hide_invisible_p"_q) == SettingScope::AppWide);
 	CHECK(SettingsScope(u"sync.future"_q, u"unknown"_q) == SettingScope::FileLocal);
 	CHECK(SettingsScope(u"unknown.peek"_q, u"auto_off"_q) == SettingScope::Unknown);
 	CHECK(SettingsScope(u"notifications.unknown"_q, u"x"_q) == SettingScope::Unknown);
@@ -17018,6 +17113,7 @@ void TestLocalWeatherTown() {
 }
 
 int main() {
+	TestSuggestionPins();
 	TestPrivacyWorldClocks();
 	TestPrivacyWeatherTown();
 	TestLocalWeatherTown();
